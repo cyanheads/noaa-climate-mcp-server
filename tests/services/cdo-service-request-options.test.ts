@@ -20,7 +20,9 @@ vi.mock('@cyanheads/mcp-ts-core/utils', async (importOriginal) => {
   const original = await importOriginal<typeof import('@cyanheads/mcp-ts-core/utils')>();
   return {
     ...original,
-    withRetry: vi.fn(async (fn: () => Promise<unknown>) => fn()),
+    withRetry: vi.fn<typeof original.withRetry>((fn, options) =>
+      fn({ signal: options?.signal ?? new AbortController().signal, remainingMs: Infinity }),
+    ),
     fetchWithTimeout: vi.fn(),
   };
 });

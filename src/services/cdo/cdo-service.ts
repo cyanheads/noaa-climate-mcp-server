@@ -5,7 +5,12 @@
  */
 
 import type { Context } from '@cyanheads/mcp-ts-core';
-import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
+import {
+  JsonRpcErrorCode,
+  McpError,
+  serviceUnavailable,
+  timeout,
+} from '@cyanheads/mcp-ts-core/errors';
 import { fetchWithTimeout, requestContextService, withRetry } from '@cyanheads/mcp-ts-core/utils';
 import { getServerConfig } from '@/config/server-config.js';
 import {
@@ -28,6 +33,10 @@ import type {
 
 const BASE_URL = 'https://www.ncei.noaa.gov/cdo-web/api/v2';
 const REQUEST_TIMEOUT_MS = 15_000;
+const OPERATION_TIMEOUT_MS = 45_000;
+const TIMEOUT_RECOVERY = {
+  hint: 'Wait a moment and retry; NOAA CDO may be temporarily unavailable.',
+};
 
 /**
  * Bytes of a rejection body kept for the explanation below.
@@ -158,25 +167,15 @@ function buildParams(p: CdoListParams): URLSearchParams {
 
 export class CdoService {
   private readonly baseUrl: string;
+  /** A tool passes the same context to every continuation and count probe. */
+  private readonly deadlines = new WeakMap<Context, number>();
 
   constructor(baseUrl = BASE_URL) {
     this.baseUrl = baseUrl;
   }
 
-  /**
-   * Make a single authenticated GET request to the CDO API, with retry.
-   *
-   * `expectedStatuses` lists non-2xx statuses that are an ordinary outcome for
-   * the endpoint rather than a fault — they log at `debug` instead of `error`.
-   * The status-mapped `McpError` is thrown either way. No CDO route needs it
-   * today; it stays for an endpoint that maps a status to an ordinary result.
-   */
-  private get<T>(
-    path: string,
-    params: CdoListParams,
-    ctx: Context,
-    expectedStatuses?: number[],
-  ): Promise<T> {
+  /** Make a single authenticated GET request to the CDO API, with retry. */
+  private get<T>(path: string, params: CdoListParams, ctx: Context): Promise<T> {
     const qs = buildParams(params).toString();
     if (path === 'data' && qs.length > 4000) {
       throw new McpError(
@@ -190,31 +189,43 @@ export class CdoService {
       );
     }
     const { token } = getServerConfig();
+    let deadline = this.deadlines.get(ctx);
+    if (deadline === undefined) {
+      deadline = performance.now() + OPERATION_TIMEOUT_MS;
+      this.deadlines.set(ctx, deadline);
+    }
+    const remainingMs = Math.ceil(deadline - performance.now());
+    if (remainingMs <= 0) {
+      ctx.signal.throwIfAborted();
+      throw timeout(`NOAA CDO /${path} timed out.`, {
+        deadlineMs: OPERATION_TIMEOUT_MS,
+        recovery: TIMEOUT_RECOVERY,
+      });
+    }
+
     const retryCtx = requestContextService.createRequestContext({
       operation: `cdo.${path}`,
       parentContext: ctx,
     });
+    const url = `${this.baseUrl}/${path}${qs ? `?${qs}` : ''}`;
 
     return withRetry(
-      async () => {
-        const url = `${this.baseUrl}/${path}${qs ? `?${qs}` : ''}`;
+      async ({ signal }) => {
         ctx.log.debug('CDO API request', { url });
 
-        let response: Response;
+        let text: string;
         try {
-          response = await fetchWithTimeout(url, REQUEST_TIMEOUT_MS, retryCtx, {
+          const response = await fetchWithTimeout(url, REQUEST_TIMEOUT_MS, retryCtx, {
             headers: { token },
-            signal: ctx.signal,
+            signal,
             errorBodyLimit: ERROR_BODY_LIMIT,
-            ...(expectedStatuses ? { expectedStatuses } : {}),
           });
+          text = await response.text();
         } catch (error) {
           throw explainCdoFailure(error, path);
         }
 
-        const text = await response.text();
         if (isHtmlPage(text)) {
-          const { serviceUnavailable } = await import('@cyanheads/mcp-ts-core/errors');
           throw serviceUnavailable(
             'NOAA CDO returned HTML instead of JSON — likely rate-limited.',
             { path },
@@ -227,9 +238,33 @@ export class CdoService {
         operation: `cdo.${path}`,
         context: retryCtx,
         baseDelayMs: 1000,
+        deadlineMs: remainingMs,
         signal: ctx.signal,
       },
-    );
+    ).catch((error: unknown) => {
+      if (
+        ctx.signal.aborted ||
+        !(error instanceof McpError) ||
+        error.code !== JsonRpcErrorCode.Timeout
+      ) {
+        throw error;
+      }
+
+      if (error.data?.reason === 'retry_deadline_exceeded') {
+        const retryAttempts = error.data.retryAttempts;
+        throw timeout(
+          `NOAA CDO /${path} timed out after ${retryAttempts} attempt${retryAttempts === 1 ? '' : 's'}.`,
+          {
+            deadlineMs: OPERATION_TIMEOUT_MS,
+            retryAttempts,
+            recovery: TIMEOUT_RECOVERY,
+          },
+          { cause: error },
+        );
+      }
+
+      throw timeout(error.message, { ...error.data, recovery: TIMEOUT_RECOVERY }, { cause: error });
+    });
   }
 
   /** Fetch datasets, optionally filtered. */
@@ -276,9 +311,8 @@ export class CdoService {
   /**
    * Fetch a single station by ID.
    *
-   * CDO answers an unknown ID with HTTP 200 and a bare `{}`, never a 404, so
-   * this route declares no expected non-2xx statuses. The not-found path is the
-   * callers' `!station.id` check.
+   * CDO answers an unknown ID with HTTP 200 and a bare `{}`. Callers check
+   * `!station.id` to detect a miss.
    */
   getStation(stationId: string, ctx: Context): Promise<CdoStation> {
     return this.get<CdoStation>(`stations/${encodeURIComponent(stationId)}`, {}, ctx);
