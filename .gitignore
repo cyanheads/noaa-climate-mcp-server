@@ -141,6 +141,7 @@ logs/
 # TESTING & COVERAGE
 # =============================================================================
 .nyc_output/
+.vitest/
 coverage/
 !coverage/coverage-final.json
 
