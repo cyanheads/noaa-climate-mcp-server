@@ -206,7 +206,7 @@ export function identifierFilter(description: string) {
   return nonBlank(BLANK_MESSAGE).describe(description);
 }
 
-const STATION_ID_PATTERN = /^\s*(?:[A-Za-z]{2}[A-Za-z0-9]{9}|[^:\s]+:[^\s]+)\s*$/;
+const STATION_ID_PATTERN = /^\s*(?:[A-Za-z]{2}[A-Za-z0-9_]{9}|[^:\s]+:[^\s]+)\s*$/;
 const STATION_ID_MESSAGE =
   'Use a namespaced station ID such as GHCND:USW00024233, COOP:454769, or NEXRAD:KATX, or a bare 11-character GHCN ID such as USW00024233.';
 
@@ -217,7 +217,7 @@ export function stationIdFilter(description: string) {
     .min(1, { error: STATION_ID_MESSAGE, abort: true })
     .regex(STATION_ID_PATTERN, STATION_ID_MESSAGE)
     .describe(
-      `${description} Trims surrounding whitespace, uppercases IDs, and accepts bare 11-character GHCN aliases (USW00024233 → GHCND:USW00024233). Other namespaced IDs remain accepted.`,
+      `${description} Trims surrounding whitespace, uppercases the namespace and all-lowercase IDs, and preserves mixed-case IDs as published. Accepts bare 11-character GHCN aliases (USW00024233 → GHCND:USW00024233) and other namespaced IDs.`,
     );
 }
 
@@ -231,8 +231,15 @@ export function stationIdArrayFilter(description: string) {
 
 /** Canonicalize a schema-validated station ID without restricting namespace membership. */
 export function normalizeStationId(value: string): string {
-  const canonical = value.trim().toUpperCase();
-  return canonical.includes(':') ? canonical : `GHCND:${canonical}`;
+  const trimmed = value.trim();
+  const separator = trimmed.indexOf(':');
+  const namespace = separator === -1 ? 'GHCND' : trimmed.slice(0, separator).toUpperCase();
+  return `${namespace}:${stationPayload(trimmed.slice(separator + 1))}`;
+}
+
+/** Preserve NOAA’s mixed-case identifiers while accepting lowercase aliases for uppercase IDs. */
+function stationPayload(id: string): string {
+  return id === id.toLowerCase() ? id.toUpperCase() : id;
 }
 
 /** Disclose changed station inputs without altering the raw enrichment text. */
@@ -282,7 +289,7 @@ export function ghcnStationIdFilter(description: string) {
 export function normalizeGhcnStationId(value: string): string {
   const trimmed = value.trim();
   const id = GHCND_PREFIX.test(trimmed) ? trimmed.slice('GHCND:'.length) : trimmed;
-  return id === id.toLowerCase() ? id.toUpperCase() : id;
+  return stationPayload(id);
 }
 
 /**

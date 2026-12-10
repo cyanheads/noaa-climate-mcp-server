@@ -40,6 +40,10 @@ describe('station identifiers', () => {
     ['nexrad:katx', 'NEXRAD:KATX'],
     ['unfamiliar:abc-123', 'UNFAMILIAR:ABC-123'],
     ['unfamiliar:abc:123', 'UNFAMILIAR:ABC:123'],
+    ['Unfamiliar:abc:de-f', 'UNFAMILIAR:ABC:DE-F'],
+    ['GHCND:US10sher026', 'GHCND:US10sher026'],
+    [' ghcnd:US1Colf1831 ', 'GHCND:US1Colf1831'],
+    ['US10box_001', 'GHCND:US10box_001'],
   ])('accepts and canonicalizes %j as %s', (input, canonical) => {
     expect(schema.parse(input)).toBe(input);
     expect(normalizeStationId(input)).toBe(canonical);
@@ -64,6 +68,10 @@ describe('station identifiers', () => {
     );
   });
   it('keeps canonical inputs silent and names changed inputs without altering other filters', () => {
+    expect(stationNormalizationNotice(['GHCND:US10sher026'])).toBeUndefined();
+    expect(stationNormalizationNotice(['US10sher026'])).toBe(
+      'Normalized station IDs: "US10sher026" → GHCND:US10sher026.',
+    );
     expect(stationNormalizationNotice(['GHCND:USW00024233', 'COOP:454769'])).toBeUndefined();
     expect(stationNormalizationNotice(['usw00024233'])).toBe(
       'Normalized station IDs: "usw00024233" → GHCND:USW00024233.',

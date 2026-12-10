@@ -13,8 +13,13 @@
  * @module tests/live/example-identifiers.live.test
  */
 
+import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { KNOWN_DATASETS } from '@/mcp-server/tools/definitions/noaa-climate-fetch-data.tool.js';
+import {
+  KNOWN_DATASETS,
+  noaaClimateFetchData,
+} from '@/mcp-server/tools/definitions/noaa-climate-fetch-data.tool.js';
+import { initCdoService } from '@/services/cdo/cdo-service.js';
 import { collectExampleIdentifiers, ID_PREFIX_ENDPOINTS } from '../helpers/example-identifiers.js';
 
 const BASE_URL = 'https://www.ncei.noaa.gov/cdo-web/api/v2';
@@ -77,7 +82,24 @@ beforeAll(() => {
     );
   }
   token = configured;
+  initCdoService();
 });
+
+it('retrieves observations for the documented mixed-case station alias', async () => {
+  const result = await runToolContract(noaaClimateFetchData, {
+    datasetId: 'GHCND',
+    stationId: ['US10sher026'],
+    datatypeId: ['PRCP'],
+    startDate: '2023-05-30',
+    endDate: '2023-05-30',
+    units: 'standard',
+  });
+  expect(result.isError).not.toBe(true);
+  expect(result.structuredContent).toMatchObject({
+    results: [{ station: 'GHCND:US10sher026', datatype: 'PRCP', value: 0.25 }],
+  });
+  expect(JSON.stringify(result.content)).toContain('GHCND:US10sher026');
+}, 30_000);
 
 describe('example identifiers resolve against the live CDO API', () => {
   const identifiers = collectExampleIdentifiers();

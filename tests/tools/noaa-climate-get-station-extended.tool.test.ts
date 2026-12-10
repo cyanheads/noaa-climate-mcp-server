@@ -145,6 +145,6 @@ describe('noaaClimateGetStation — security', () => {
     await expect(noaaClimateGetStation.handler(input, ctx)).rejects.toMatchObject({
       data: { reason: 'not_found' },
     });
-    expect(mockService.getStation).toHaveBeenCalledWith('GHCND:X/../../../ETC/PASSWD', ctx);
+    expect(mockService.getStation).toHaveBeenCalledWith(injection, ctx);
   });
 });
