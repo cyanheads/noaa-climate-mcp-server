@@ -1,6 +1,6 @@
 # noaa-climate-mcp-server - Directory Structure
 
-Generated on: 2026-11-11 16:14:47
+Generated on: 2026-12-10 15:52:36
 
 ```text
 noaa-climate-mcp-server/
@@ -163,6 +163,7 @@ noaa-climate-mcp-server/
 │   │           │   ├── upstream-auth.ts
 │   │           │   ├── upstream-availability.ts
 │   │           │   └── validation.ts
+│   │           ├── legacy-normals-notices.ts
 │   │           ├── noaa-climate-fetch-data.tool.ts
 │   │           ├── noaa-climate-find-locations.tool.ts
 │   │           ├── noaa-climate-find-stations.tool.ts
@@ -173,7 +174,8 @@ noaa-climate-mcp-server/
 │   │           ├── noaa-climate-list-data-types.tool.ts
 │   │           ├── noaa-climate-list-datasets.tool.ts
 │   │           ├── noaa-climate-list-location-categories.tool.ts
-│   │           └── noaa-climate-search-storm-events.tool.ts
+│   │           ├── noaa-climate-search-storm-events.tool.ts
+│   │           └── summary-observation-flags.ts
 │   ├── services/
 │   │   ├── billion-dollar-disasters/
 │   │   │   ├── billion-dollar-disasters-service.ts
@@ -216,6 +218,7 @@ noaa-climate-mcp-server/
 │   │   └── packaging-agent-docs.test.ts
 │   ├── services/
 │   │   ├── billion-dollar-disasters-service.test.ts
+│   │   ├── cdo-deadline.test.ts
 │   │   ├── cdo-error-explanation.test.ts
 │   │   ├── cdo-pagination.test.ts
 │   │   ├── cdo-service-request-options.test.ts
@@ -234,6 +237,7 @@ noaa-climate-mcp-server/
 │   │   ├── example-station-id.test.ts
 │   │   ├── fetch-data-date-range.test.ts
 │   │   ├── fetch-data-includemetadata.test.ts
+│   │   ├── fetch-data-noaa-formats.test.ts
 │   │   ├── format-empty-page.test.ts
 │   │   ├── noaa-climate-fetch-data-extended.tool.test.ts
 │   │   ├── noaa-climate-fetch-data.tool.test.ts
