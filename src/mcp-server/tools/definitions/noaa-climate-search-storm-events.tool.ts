@@ -72,7 +72,7 @@ function carriesValue(values: string[], needle: string): boolean {
 export const noaaClimateSearchStormEvents = tool('noaa_climate_search_storm_events', {
   title: 'Search NOAA Storm Events',
   description:
-    'Search the NCEI Storm Events Database for one calendar year — tornadoes, hail, floods, hurricanes, winter storms, heat, and every other NWS Storm Data event type, with magnitude, direct and indirect casualties, property and crop damage, and narratives. This corpus carries discrete severe-weather events rather than CDO station observations, needs no token, and publishes one bulk file per year, so year is required. Filter by episodeId from a returned event, state (full NCEI name such as "FLORIDA", not "FL"), countyFips (five-digit county FIPS such as "53043", county rows only), eventType (exact NWS label such as "Tornado", "Flash Flood", or "Hurricane (Typhoon)", case-insensitive), begin month, inclusive local-calendar startDate/endDate overlap, and minDamageInUsd. County rows outside Alaska and the territories carry cdoLocationId (e.g. "FIPS:53043"), the locationId noaa_climate_find_stations and noaa_climate_fetch_data take; events also carry stateFips and czFips codes, the NWS forecast office (wfo), beginLocation, and end coordinates when NCEI filled them. Date bounds exclude missing, invalid, or reversed source spans before damage accounting, totals, and paging; cross-year bounds still search only the selected year export. Damage retains its raw magnitude-suffixed cell and parsed dollar amount; unreported figures are omitted, and minDamageInUsd discloses how many unknown figures it excluded. Events reference distinct page-local episodeNarratives by episodeNarrativeRef; eventNarrative stays on each event, and rendered narratives preserve literal source text. Optional local ISO beginDate/endDate values can feed CDO date filters; raw NCEI date-time and timezone remain available. Source row order, limit/offset pagination, and filtered totalCount are preserved; appliedDateRange echoes supplied bounds.',
+    'Search the NCEI Storm Events Database for one calendar year — tornadoes, hail, floods, hurricanes, winter storms, heat, and every other NWS Storm Data event type, with magnitude, direct and indirect casualties, property and crop damage, and narratives. This corpus carries discrete severe-weather events rather than CDO station observations, needs no token, and publishes one bulk file per year, so year is required. Filter by episodeId from a returned event, state (full NCEI name such as "FLORIDA", not "FL"), countyFips (five-digit county FIPS such as "53043", county rows only), eventType (exact NWS label such as "Tornado", "Flash Flood", or "Hurricane (Typhoon)", case-insensitive), begin month, inclusive local-calendar startDate/endDate overlap, minDamageInUsd, and minTorFScale for a minimum recorded tornado F/EF grade. County rows outside Alaska and the territories carry cdoLocationId (e.g. "FIPS:53043"), the locationId noaa_climate_find_stations and noaa_climate_fetch_data take; events also carry stateFips and czFips codes, the NWS forecast office (wfo), beginLocation, and end coordinates when NCEI filled them. Date bounds exclude missing, invalid, or reversed source spans before damage accounting, totals, and paging; cross-year bounds still search only the selected year export. Damage retains its raw magnitude-suffixed cell and parsed dollar amount; unreported figures are omitted, and minDamageInUsd discloses how many unknown figures it excluded. Events reference distinct page-local episodeNarratives by episodeNarrativeRef; eventNarrative stays on each event, and rendered narratives preserve literal source text. Optional local ISO beginDate/endDate values can feed CDO date filters; raw NCEI date-time and timezone remain available. Source row order, limit/offset pagination, and filtered totalCount are preserved; appliedDateRange echoes supplied bounds.',
   annotations: { readOnlyHint: true, openWorldHint: true },
 
   input: z.object({
@@ -124,6 +124,15 @@ export const noaaClimateSearchStormEvents = tool('noaa_climate_search_storm_even
       .optional()
       .describe(
         'Inclusive local-calendar upper bound (YYYY-MM-DD): an event must begin on or before this date. Rows without both valid ordered endpoints are excluded. Cross-year intervals are allowed; only year selects the export.',
+      ),
+    minTorFScale: z
+      .number()
+      .int()
+      .min(0)
+      .max(5)
+      .optional()
+      .describe(
+        'Select only tornadoes with a recorded Fujita (F) or Enhanced Fujita (EF) grade at or above this integer. Blank, EFU, and unrecognized ratings are excluded even at 0. Omit eventType or use Tornado.',
       ),
     minDamageInUsd: z
       .number()
@@ -386,6 +395,12 @@ export const noaaClimateSearchStormEvents = tool('noaa_climate_search_storm_even
 
   errors: [
     {
+      reason: 'invalid_tornado_filter',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'minTorFScale is combined with an explicit non-Tornado eventType.',
+      recovery: 'Set eventType to Tornado or omit it, or drop minTorFScale to search other events.',
+    },
+    {
       reason: 'invalid_date_range',
       code: JsonRpcErrorCode.ValidationError,
       when: 'startDate is later than endDate.',
@@ -421,6 +436,16 @@ export const noaaClimateSearchStormEvents = tool('noaa_climate_search_storm_even
 
   async handler(input, ctx) {
     if (
+      input.minTorFScale !== undefined &&
+      input.eventType !== undefined &&
+      input.eventType.trim().toLowerCase() !== 'tornado'
+    ) {
+      throw ctx.fail(
+        'invalid_tornado_filter',
+        'minTorFScale requires Tornado or an omitted eventType.',
+      );
+    }
+    if (
       input.startDate !== undefined &&
       input.endDate !== undefined &&
       input.startDate > input.endDate
@@ -442,6 +467,7 @@ export const noaaClimateSearchStormEvents = tool('noaa_climate_search_storm_even
       countyFips,
       eventType: input.eventType,
       month: input.month,
+      minTorFScale: input.minTorFScale,
     });
 
     const result = await getStormEventsService().search(
@@ -454,6 +480,7 @@ export const noaaClimateSearchStormEvents = tool('noaa_climate_search_storm_even
         ...(input.month !== undefined && { month: input.month }),
         ...(input.startDate !== undefined && { startDate: input.startDate }),
         ...(input.endDate !== undefined && { endDate: input.endDate }),
+        ...(input.minTorFScale !== undefined && { minTorFScale: input.minTorFScale }),
         ...(input.minDamageInUsd !== undefined && { minDamageInUsd: input.minDamageInUsd }),
         limit,
         offset: input.offset,
@@ -475,7 +502,7 @@ export const noaaClimateSearchStormEvents = tool('noaa_climate_search_storm_even
     } else if (result.totalCount === 0) {
       notices.push(emptyNotice({ ...input, episodeId, countyFips }, result));
     } else if (result.totalCount > input.offset + result.events.length) {
-      const guidance = `Showing events ${input.offset + 1}–${input.offset + result.events.length} of ${result.totalCount} matches in ${input.year}. Raise offset to page forward, or narrow with state, countyFips, eventType, month, startDate, endDate, or minDamageInUsd.`;
+      const guidance = `Showing events ${input.offset + 1}–${input.offset + result.events.length} of ${result.totalCount} matches in ${input.year}. Raise offset to page forward, or narrow with state, countyFips, eventType, month, startDate, endDate, minDamageInUsd, or minTorFScale for tornadoes.`;
       ctx.enrich.truncated({
         shown: result.events.length,
         cap: limit,
@@ -628,6 +655,7 @@ function emptyNotice(
     month?: number | undefined;
     startDate?: string | undefined;
     endDate?: string | undefined;
+    minTorFScale?: number | undefined;
     minDamageInUsd?: number | undefined;
   },
   result: Pick<
@@ -643,6 +671,7 @@ function emptyNotice(
   if (input.month !== undefined) applied.push(`month=${input.month}`);
   if (input.startDate !== undefined) applied.push(`startDate="${input.startDate}"`);
   if (input.endDate !== undefined) applied.push(`endDate="${input.endDate}"`);
+  if (input.minTorFScale !== undefined) applied.push(`minTorFScale=${input.minTorFScale}`);
   if (input.minDamageInUsd !== undefined) applied.push(`minDamageInUsd=${input.minDamageInUsd}`);
 
   const parts = [
@@ -689,6 +718,7 @@ function emptyNotice(
     if (input.month !== undefined) narrowing.push(`month=${input.month}`);
     if (input.startDate !== undefined) narrowing.push(`startDate="${input.startDate}"`);
     if (input.endDate !== undefined) narrowing.push(`endDate="${input.endDate}"`);
+    if (input.minTorFScale !== undefined) narrowing.push(`minTorFScale=${input.minTorFScale}`);
     if (input.minDamageInUsd !== undefined)
       narrowing.push(`minDamageInUsd=${input.minDamageInUsd}`);
 

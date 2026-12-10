@@ -17,7 +17,7 @@ Resolve location categories with `noaa_climate_list_location_categories`, then n
 
 Obtain station IDs from `noaa_climate_find_stations` and measurement IDs from `noaa_climate_list_data_types`, scoped to the intended dataset and station. Carry returned identifiers forward instead of constructing them from display names. `noaa_climate_get_normals` takes only a GHCN-Daily station ID, with or without its `GHCND:` prefix; a `COOP:` ID is rejected, and a station without normals returns an empty result rather than an error. NCEI matches station IDs case-sensitively, so pass a mixed-case legacy ID such as `US10adam002` exactly as `noaa_climate_find_stations` returns it; `noaa_climate_get_station` cannot resolve those IDs.
 
-Storm episode IDs come from returned events. Keep the selected export year when following an episode; episode IDs are not CDO location or station IDs.
+To compare reported tornado intensity across years, query each year with `minTorFScale` (0–5). A threshold of 0 still excludes unrated tornadoes. Keep each recorded F or EF rating with its original scale. Storm episode IDs come from returned events. Keep the selected export year when following an episode; episode IDs are not CDO location or station IDs.
 
 ## Gates
 

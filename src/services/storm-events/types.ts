@@ -78,6 +78,8 @@ export type StormEventsQuery = {
   /** Inclusive local-calendar overlap bounds within the selected year's export. */
   startDate?: string;
   endDate?: string;
+  /** Minimum recorded ordinal grade (0–5) on either tornado rating scale. */
+  minTorFScale?: number;
   /** Minimum parsed property damage in dollars. Rows with no parsed figure are excluded. */
   minDamageInUsd?: number;
   limit: number;

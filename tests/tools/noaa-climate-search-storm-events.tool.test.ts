@@ -128,6 +128,101 @@ async function run(input: unknown) {
 }
 
 describe('noaaClimateSearchStormEvents — input contract', () => {
+  it('advertises an optional integer tornado rating threshold from 0 to 5', () => {
+    const schema = z.toJSONSchema(noaaClimateSearchStormEvents.input);
+    expect(schema.properties?.minTorFScale).toMatchObject({
+      type: 'integer',
+      minimum: 0,
+      maximum: 5,
+    });
+    expect(schema.required).not.toContain('minTorFScale');
+  });
+
+  it.each([-1, 6, 2.5, 'EF4'])(
+    'rejects rating threshold %j at its input field',
+    async (minTorFScale) => {
+      const parsed = noaaClimateSearchStormEvents.input.safeParse({ year: 2024, minTorFScale });
+      expect(parsed.error?.issues[0]?.path).toEqual(['minTorFScale']);
+      const failure = await contractFailure(noaaClimateSearchStormEvents, {
+        year: 2024,
+        minTorFScale,
+      });
+      expect(failure.data.reason).toBe('invalid_arguments');
+      expect(failure.text).toContain('minTorFScale');
+      expect(search).not.toHaveBeenCalled();
+    },
+  );
+
+  it('expects an integer at the rating threshold schema before framework repair', () => {
+    const input = { year: 2024, minTorFScale: '4' };
+    expect(noaaClimateSearchStormEvents.input.safeParse(input).error?.issues[0]?.path).toEqual([
+      'minTorFScale',
+    ]);
+  });
+
+  it('rejects a non-Tornado event type with a threshold before the service', async () => {
+    const failure = await contractFailure(noaaClimateSearchStormEvents, {
+      year: 2024,
+      eventType: 'Flash Flood',
+      minTorFScale: 0,
+    });
+    expect(failure.data.reason).toBe('invalid_tornado_filter');
+    expect(failure.data.recovery?.hint).toContain('eventType');
+    expect(failure.text).toContain(failure.data.recovery?.hint);
+    expect(failure.text).toContain('minTorFScale');
+    expect(search).not.toHaveBeenCalled();
+  });
+
+  it('forwards a zero threshold and names it on both empty surfaces', async () => {
+    mockSearch(searchResult({ events: [], totalCount: 0 }));
+    const response = await runToolContract(noaaClimateSearchStormEvents, {
+      year: 2024,
+      eventType: '  tOrNaDo  ',
+      minTorFScale: 0,
+    });
+    expect(response.isError).not.toBe(true);
+    expect(search.mock.calls[0]?.[0]).toMatchObject({ minTorFScale: 0 });
+    expect(response.structuredContent).toMatchObject({
+      events: [],
+      totalCount: 0,
+      notice: expect.stringContaining('minTorFScale=0'),
+    });
+    expect(
+      response.content.some(
+        (block) => block.type === 'text' && block.text.includes('minTorFScale=0'),
+      ),
+    ).toBe(true);
+  });
+
+  it('renders the raw grade on both surfaces and keeps the filtered total past the last page', async () => {
+    const strongTornado = { ...tornado, torFScale: 'F4' };
+    const events = [strongTornado, { ...strongTornado, eventId: '2', torFScale: 'EF5' }];
+    search.mockImplementation(async ({ offset }) =>
+      searchResult({ events: events.slice(offset, offset + 1), totalCount: 2 }),
+    );
+    const input = { year: 2024, minTorFScale: 4, limit: 1 };
+    const page = await runToolContract(noaaClimateSearchStormEvents, input);
+    expect(page.structuredContent).toMatchObject({
+      events: [{ torFScale: 'F4' }],
+      totalCount: 2,
+      truncated: true,
+      cap: 1,
+    });
+    expect(firstText(page.content)).toContain('**Tornado:** F4');
+    const secondPage = await runToolContract(noaaClimateSearchStormEvents, { ...input, offset: 1 });
+    expect(secondPage.structuredContent).toMatchObject({
+      events: [{ torFScale: 'EF5' }],
+      totalCount: 2,
+    });
+    expect(firstText(secondPage.content)).toContain('**Tornado:** EF5');
+    const pastEnd = await runToolContract(noaaClimateSearchStormEvents, { ...input, offset: 2 });
+    expect(pastEnd.structuredContent).toMatchObject({ events: [], totalCount: 2, exhausted: true });
+    expect(
+      pastEnd.content.some((block) => block.type === 'text' && block.text.includes('past the end')),
+    ).toBe(true);
+    expect(search.mock.calls[0]?.[0]).toEqual({ ...input, offset: 0 });
+  });
+
   it('returns consecutive clamped pages and interval echoes through the wire contract', async () => {
     const events = Array.from({ length: 101 }, (_, i) => ({ ...helene, eventId: String(i) }));
     search.mockImplementation(async ({ limit, offset }) =>
@@ -1042,11 +1137,12 @@ describe('noaaClimateSearchStormEvents — error contract', () => {
     expect(entry?.retryable).toBe(true);
   });
 
-  it('declares every reason the service can emit, and no reason it cannot', () => {
+  it('declares every tool and service error reason', () => {
     const declared = noaaClimateSearchStormEvents.errors?.map((e) => e.reason).sort();
 
     expect(declared).toEqual([
       'invalid_date_range',
+      'invalid_tornado_filter',
       'malformed_export',
       'service_unavailable',
       'year_unavailable',

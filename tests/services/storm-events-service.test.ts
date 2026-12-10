@@ -416,6 +416,76 @@ describe('StormEventsService — damage values', () => {
 });
 
 describe('StormEventsService — filtering', () => {
+  function serveRatings() {
+    const header =
+      'EVENT_ID,EVENT_TYPE,STATE,BEGIN_DATE_TIME,TOR_F_SCALE,DAMAGE_PROPERTY,BEGIN_YEARMONTH';
+    const rows = [
+      '1,Tornado,TEXAS,raw,F4,2K',
+      '2,Tornado,TEXAS,raw,EF5,3K',
+      '3,Tornado,TEXAS,raw,EF4,',
+      '4,Tornado,TEXAS,raw,F5,4K',
+      '5,Tornado,TEXAS,raw,F0,',
+      '6,Tornado,TEXAS,raw,EF0,',
+      '7,Tornado,TEXAS,raw,EFU,',
+      '8,Tornado,TEXAS,raw,,',
+      '9,Tornado,TEXAS,raw,EF6,',
+      '10,Heavy Rain,TEXAS,raw,F0,',
+      '11,Tornado,TEXAS,raw,EF4+,',
+    ];
+    routeFetch({
+      [`${BASE}StormEvents_details-ftp_v1.0_d2024_c20260728.csv.gz`]: () =>
+        gzipResponse(`${header}\n${rows.map((row) => `${row},202405`).join('\n')}\n`),
+    });
+    return new StormEventsService(BASE);
+  }
+
+  it('preserves off-type and unrecognized rating cells without a threshold', async () => {
+    const result = await serveRatings().search({ ...baseQuery, year: 2024 }, createMockContext());
+    expect(result.totalCount).toBe(11);
+    expect(result.events.slice(6).map((event) => [event.eventType, event.torFScale])).toEqual([
+      ['Tornado', 'EFU'],
+      ['Tornado', undefined],
+      ['Tornado', 'EF6'],
+      ['Heavy Rain', 'F0'],
+      ['Tornado', 'EF4+'],
+    ]);
+  });
+
+  it.each([
+    [0, ['F4', 'EF5', 'EF4', 'F5', 'F0', 'EF0']],
+    [4, ['F4', 'EF5', 'EF4', 'F5']],
+    [5, ['EF5', 'F5']],
+  ] as const)(
+    'keeps rated tornadoes at or above grade %i in source order',
+    async (minTorFScale, ratings) => {
+      const result = await serveRatings().search(
+        { ...baseQuery, year: 2024, minTorFScale },
+        createMockContext(),
+      );
+      expect(result.totalCount).toBe(ratings.length);
+      expect(result.events.map((event) => event.torFScale)).toEqual(ratings);
+    },
+  );
+
+  it('applies the rating threshold before unknown damage accounting and paging', async () => {
+    const result = await serveRatings().search(
+      {
+        year: 2024,
+        state: 'texas',
+        eventType: '  tOrNaDo  ',
+        month: 5,
+        minTorFScale: 4,
+        minDamageInUsd: 2_000,
+        limit: 1,
+        offset: 1,
+      },
+      createMockContext(),
+    );
+    expect(result.totalCount).toBe(3);
+    expect(result.excludedUnknownDamage).toBe(1);
+    expect(result.events.map((event) => event.eventId)).toEqual(['2']);
+  });
+
   it('filters inclusive valid-span overlap before damage counts and paging', async () => {
     serveSpans();
     const service = new StormEventsService(BASE);

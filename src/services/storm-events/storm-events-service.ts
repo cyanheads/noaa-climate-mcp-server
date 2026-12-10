@@ -207,12 +207,13 @@ export class StormEventsService {
       const cell = (name: string) => record[index.get(name) ?? -1] ?? '';
 
       const eventType = cell('EVENT_TYPE');
+      const eventTypeLabel = eventType.toLowerCase();
       const state = cell('STATE');
       if (eventType) eventTypesInYear.add(eventType);
       if (state) statesInYear.add(state);
 
       if (stateNeedle !== undefined && state.toLowerCase() !== stateNeedle) return;
-      if (eventTypeNeedle !== undefined && eventType.toLowerCase() !== eventTypeNeedle) return;
+      if (eventTypeNeedle !== undefined && eventTypeLabel !== eventTypeNeedle) return;
       if (episodeNeedle && cell('EPISODE_ID') !== episodeNeedle) return;
       // Ahead of the damage block, so excludedUnknownDamage counts only this county.
       if (countyNeedle !== undefined && countyCodes(cell).cdoLocationId !== countyNeedle) return;
@@ -229,6 +230,13 @@ export class StormEventsService {
         if (!beginDate || !endDate || beginDate > endDate) return;
         if (query.startDate !== undefined && endDate < query.startDate) return;
         if (query.endDate !== undefined && beginDate > query.endDate) return;
+      }
+
+      if (query.minTorFScale !== undefined) {
+        // Some historical non-tornado rows carry a rating cell.
+        if (eventTypeLabel !== 'tornado') return;
+        const grade = /^E?F([0-5])$/.exec(cell('TOR_F_SCALE').trim())?.[1];
+        if (grade === undefined || Number(grade) < query.minTorFScale) return;
       }
 
       const damageProperty = parseDamageEstimate(cell('DAMAGE_PROPERTY'));
