@@ -37,7 +37,7 @@ describe('noaaClimateFetchData — input validation', () => {
     ['PRECIP_HLY', 'HPCP', undefined, 45, '],'],
     ['PRECIP_HLY', 'HPCP', undefined, 12, 'A,'],
     ['NORMAL_HLY', 'HLY-TEMP-NORMAL', undefined, 585, ',L,N,0800'],
-    ['GSOM', 'TAVG', 'metric', 5.33, ',L,N,0800'],
+    ['GSOM', 'AWND', 'metric', 5.33, ',L,N,0800'],
   ] as const)(
     'preserves %s/%s %s value %s with attributes %s',
     async (datasetId, datatype, units, value, attributes) => {

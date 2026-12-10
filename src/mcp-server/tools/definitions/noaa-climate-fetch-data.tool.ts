@@ -22,6 +22,8 @@ import {
 } from '@/mcp-server/tools/definitions/shared/validation.js';
 import { getCdoService } from '@/services/cdo/cdo-service.js';
 import { resolveCollectionTotal } from '@/services/cdo/pagination.js';
+import { legacyNormalsNotices } from './legacy-normals-notices.js';
+import { summaryObservationFlags } from './summary-observation-flags.js';
 
 const MS_PER_DAY = 86_400_000;
 
@@ -42,124 +44,6 @@ function rawUnitsNotice(datasetId: string): string {
     ? 'https://www.ncei.noaa.gov/products/radar/next-generation-weather-radar'
     : `https://www.ncei.noaa.gov/pub/data/cdo/documentation/${id}_documentation.pdf`;
   return `Units omitted: ${id} values are raw; units and scale depend on datatype. Examples: ${examples}. These are examples, not complete unit metadata or conversion rules for wind, direction, counts, or percentages. Request units=metric or units=standard for conversion. NOAA documentation: ${documentation}`;
-}
-
-/**
- * Per dataset, the NORMAL_* datatype endings CDO converts like temperatures
- * under units=metric, subtracting 32 before scaling, though each is a
- * degree-day sum, a temperature range, or a standard deviation that only
- * scales. Every datatype of NORMAL_MLY, NORMAL_ANN, and NORMAL_DLY was compared
- * across units=metric, units=standard, and units omitted at GHCND:USW00023183
- * (April) and GHCND:USW00014922 (October); January at GHCND:USW00024233 agrees.
- *
- * - NORMAL_MLY and NORMAL_ANN offset the base-65 degree days and the
- *   thresholded growing degree days: MLY-GRDD-TB4886 is 695 °F-days raw and
- *   reads 368, where 695 × 5/9 is 386, and January MLY-HTDD-NORMAL 711 reads
- *   377. They offset the diurnal ranges (seasonal DJF-DUTR-NORMAL included),
- *   and NORMAL_MLY its standard deviations; NORMAL_ANN carries none.
- * - NORMAL_DLY offsets only its ranges and standard deviations (DLY-DUTR-NORMAL
- *   25.1 °F reads −3.8). Its degree days scale correctly: DLY-HTDD-NORMAL 16
- *   reads 9, DLY-GRDD-TB4886 23 reads 13.
- * - Base-specific degree days (MLY-HTDD-BASE60), base-only growing degree days
- *   (MLY-GRDD-BASE50), NORMAL_HLY degree hours, and GSOM's HTDD/CLDD only
- *   scale, so no dataset matches them.
- *
- * The raw values are the recovery the notice gives: degree days are whole
- * °F-days, and ranges and standard deviations tenths °F (raw DUTR equals raw
- * TMAX − TMIN on all three datasets). units=standard is not one: it leaves the
- * seasonal ranges unscaled (DJF-DUTR-NORMAL 157 raw and 157 standard, where the
- * range is 15.7 °F).
- */
-const METRIC_OFFSET_ENDINGS = new Map<string, readonly string[]>([
-  [
-    'NORMAL_MLY',
-    ['-HTDD-NORMAL', '-CLDD-NORMAL', '-GRDD-TB4886', '-GRDD-TB5086', '-DUTR-NORMAL', '-STDDEV'],
-  ],
-  ['NORMAL_ANN', ['-HTDD-NORMAL', '-CLDD-NORMAL', '-GRDD-TB4886', '-GRDD-TB5086', '-DUTR-NORMAL']],
-  ['NORMAL_DLY', ['-DUTR-NORMAL', '-STDDEV']],
-]);
-
-/**
- * NCEI's special values for the 1981–2010 normals, as the CDO NORMAL_MLY,
- * NORMAL_DLY, NORMAL_HLY, and NORMAL_ANN documentation defines them
- * (https://www.ncei.noaa.gov/pub/data/cdo/documentation/NORMAL_MLY_documentation.pdf).
- */
-const NORMALS_SPECIAL_VALUES = new Map([
-  [-9999, 'missing or insufficient data'],
-  [-7777, 'a non-zero value that would round to zero'],
-  [-6666, 'parameter undefined: too few occurrences to compute'],
-  [-4444, 'year-round risk of frost-freeze'],
-]);
-
-/**
- * Each special value as CDO prints it with units omitted or units=standard,
- * keyed to its code. Omitted units return the code itself; units=standard
- * scales it with the datatype, so the whole-degree-day MLY-CLDD-NORMAL keeps
- * -7777 while the tenths-of-days MLY-TMIN-AVGNDS-LSTH032 reads -777.7. The
- * hundredths form follows the same scaling and was not seen live. Division is
- * correctly rounded, so `-7777 / 10` is the same double as a parsed -777.7. No
- * real normal prints any of these: temperatures carry one decimal and stay
- * above −100 °F, and the hundredths-scaled precipitation is never negative.
- */
-const SPECIAL_VALUE_CODES = new Map(
-  [...NORMALS_SPECIAL_VALUES.keys()].flatMap((code) =>
-    [code, code / 10, code / 100].map((printed) => [printed, code] as const),
-  ),
-);
-
-/**
- * Under units=metric CDO converts a special value like a measurement
- * (MLY-CLDD-NORMAL -7777 reads -4338, the temperature offset applied), so its
- * code cannot be recovered. No metric normal reads near this: temperatures stay
- * above −60 °C, and every other element stays above −18 even where CDO applies
- * the temperature offset by mistake. A code on a datatype CDO leaves
- * unconverted falls below the ceiling too (the tenths-of-days counts read
- * -777.7); only a hundredths-scaled one (-99.99 … -44.44) would sit above it, so
- * those still match {@link SPECIAL_VALUE_CODES}. None was seen live.
- */
-const METRIC_SPECIAL_VALUE_CEILING = -100;
-
-/** Page-local notice naming the NORMAL_* datatypes that carry an NCEI special value. */
-function specialValuesNotice(
-  records: readonly { datatype: string; value?: number }[],
-  units: 'metric' | 'standard' | undefined,
-): string | undefined {
-  if (units === 'metric') {
-    const datatypes = new Set(
-      records
-        .filter(
-          ({ value }) =>
-            value !== undefined &&
-            (value < METRIC_SPECIAL_VALUE_CEILING || SPECIAL_VALUE_CODES.has(value)),
-        )
-        .map((rec) => rec.datatype),
-    );
-    if (datatypes.size === 0) return;
-    const codes = [...NORMALS_SPECIAL_VALUES]
-      .map(([code, meaning]) => `${code} ${meaning}`)
-      .join('; ');
-    return `${[...datatypes].join(', ')} carry values on this page far below any normal's range: NCEI special-value codes (${codes}) that CDO converted under units=metric, so the number is not a measurement either. Values are kept as CDO returned them; omit units to read the codes.`;
-  }
-  const byCode = new Map<number, Map<string, number>>();
-  for (const { datatype, value } of records) {
-    if (value === undefined) continue;
-    const code = SPECIAL_VALUE_CODES.get(value);
-    if (code === undefined) continue;
-    const printed = byCode.get(code) ?? new Map<string, number>();
-    printed.set(datatype, value);
-    byCode.set(code, printed);
-  }
-  if (byCode.size === 0) return;
-  const groups = [...byCode].map(([code, printed]) => {
-    const names = [...printed].map(([datatype, value]) =>
-      value === code ? datatype : `${datatype} as ${value}`,
-    );
-    return `${code} (${NORMALS_SPECIAL_VALUES.get(code)}) in ${names.join(', ')}`;
-  });
-  const scaled = [...byCode].some(([code, printed]) =>
-    [...printed.values()].some((value) => value !== code),
-  );
-  return `NCEI special values on this page are codes, not measurements, and are kept as CDO returned them: ${groups.join('; ')}.${scaled ? ' Under units=standard CDO scales a code with its datatype.' : ''}`;
 }
 
 /** Sub-daily and daily datasets. */
@@ -246,7 +130,7 @@ function daysBetween(start: string, end: string): number {
 export const noaaClimateFetchData = tool('noaa_climate_fetch_data', {
   title: 'Fetch NOAA Climate Observation Data',
   description:
-    'Fetch historical observation records from a NOAA CDO dataset for a given date range. Requires datasetId, startDate, and endDate; optionally filter stations, locations, and datatypes. The encoded query is limited to 4000 characters; reduce filters and make separate calls if exceeded. Sub-daily, daily, and radar datasets allow 1 year; GSOM/GSOY/NORMAL_MLY/NORMAL_ANN allow 10 years, through the end of the corresponding calendar month. NORMAL_* datasets are the superseded 1981–2010 normals, dated in the API proxy year 2010; for the current 1991–2020 normals use noaa_climate_get_normals. Request units=metric or units=standard: omitted units retain datatype-specific raw scales. Examples: GHCND TMAX/TMIN tenths °C, PRCP tenths mm, SNOW/SNWD whole mm; GSOM/GSOY temperature/precipitation °C/mm; NORMAL_* temperature normals tenths °F and precipitation normals hundredths inches; PRECIP_HLY/HPCP and PRECIP_15/QPCP hundredths inches. These examples are not universal conversion rules. Missing precipitation rows omit value and carry missing=true; GHCND flags expose quality-check failures without dropping values.',
+    'Fetch historical observation records from a NOAA CDO dataset for a given date range. Requires datasetId, startDate, and endDate; optionally filter stations, locations, and datatypes. The encoded query is limited to 4000 characters; reduce filters and make separate calls if exceeded. Sub-daily, daily, and radar datasets allow 1 year; GSOM/GSOY/NORMAL_MLY/NORMAL_ANN allow 10 years, through the end of the corresponding calendar month. NORMAL_* datasets are the superseded 1981–2010 normals, dated in the API proxy year 2010; for the current 1991–2020 normals use noaa_climate_get_normals. Request units=metric or units=standard: omitted units retain datatype-specific raw scales. Examples: GHCND TMAX/TMIN tenths °C, PRCP tenths mm, SNOW/SNWD whole mm; GSOM/GSOY temperature/precipitation °C/mm; NORMAL_* temperature normals tenths °F and precipitation normals hundredths inches; PRECIP_HLY/HPCP and PRECIP_15/QPCP hundredths inches. These examples are not universal conversion rules. Missing precipitation rows omit value and carry missing=true; GHCND flags expose quality-check failures without dropping values. Selected GSOM and GSOY flags identify sources and days of extremes, and GSOM flags can include counts of missing or flagged days.',
   annotations: { readOnlyHint: true, openWorldHint: true },
   input: z.object({
     datasetId: identifierFilter(
@@ -338,17 +222,33 @@ export const noaaClimateFetchData = tool('noaa_climate_fetch_data', {
                 source: z
                   .string()
                   .optional()
-                  .describe('GHCND source flag, including unknown codes and explicit blanks.'),
+                  .describe(
+                    'NOAA source flag. GHCND preserves explicit blanks, while GSOM and GSOY omit them.',
+                  ),
                 observationTime: z
                   .string()
                   .optional()
                   .describe(
                     'GHCND local observation time, preserving leading zeros and explicit blanks.',
                   ),
+                daysMissing: z
+                  .number()
+                  .int()
+                  .nonnegative()
+                  .optional()
+                  .describe(
+                    'Number of days missing or flagged in this GSOM statistic, if reported.',
+                  ),
+                dayOfOccurrence: z
+                  .string()
+                  .optional()
+                  .describe(
+                    'Day of a reported extreme, DD for GSOM or MMDD for GSOY, including leading zeros.',
+                  ),
               })
               .optional()
               .describe(
-                'Decoded GHCND attributes only. Absent trailing positions remain omitted; raw attributes and numeric values are retained.',
+                'Decoded GHCND and supported GSOM/GSOY attributes. Unavailable positions remain omitted. Raw attributes and numeric values are retained.',
               ),
           })
           .describe('A single observation record.'),
@@ -389,7 +289,7 @@ export const noaaClimateFetchData = tool('noaa_climate_fetch_data', {
       .string()
       .optional()
       .describe(
-        'Composed guidance for station ID normalization, page-limit adjustments, routing from the 1981–2010 NORMAL_* datasets to the 1991–2020 normals, raw units, NORMAL_* values CDO mis-converts under units=metric, NCEI special-value codes on NORMAL_* pages, missing precipitation, GHCND quality-check failures, and empty or exhausted pages. Omitted when no guidance applies.',
+        'Composed guidance for station ID normalization, page-limit adjustments, routing from the 1981–2010 NORMAL_* datasets to the 1991–2020 normals, raw units, legacy NORMAL_* conversion exceptions and NCEI special-value codes, missing precipitation, GHCND quality-check failures, and empty or exhausted pages. Omitted when no guidance applies.',
       ),
   },
 
@@ -433,6 +333,7 @@ export const noaaClimateFetchData = tool('noaa_climate_fetch_data', {
   ],
 
   async handler(input, ctx) {
+    const dataset = input.datasetId.toUpperCase();
     const { limit, notice: clampNotice } = applyPageLimit(
       input.limit,
       1000,
@@ -456,7 +357,7 @@ export const noaaClimateFetchData = tool('noaa_climate_fetch_data', {
     // NOAA CDO returns HTTP 500 for unknown dataset IDs — which would surface as a
     // confusing InternalError. Pre-emptively throw validation_error so the agent
     // knows the input is wrong, not that the service is down.
-    if (!KNOWN_DATASETS.has(input.datasetId.toUpperCase())) {
+    if (!KNOWN_DATASETS.has(dataset)) {
       throw ctx.fail(
         'validation_error',
         `Unknown datasetId "${input.datasetId}". Use noaa_climate_list_datasets to retrieve valid dataset IDs.`,
@@ -533,7 +434,26 @@ export const noaaClimateFetchData = tool('noaa_climate_fetch_data', {
         // enter that branch anyway.
         const outage = upstreamOutageReason(err);
         if (outage === 'rate_limited') throw ctx.fail('rate_limited', err.message);
-        if (outage === 'service_unavailable') throw ctx.fail('service_unavailable', err.message);
+        if (outage === 'service_unavailable') {
+          const broadAnnualMetricFailure =
+            dataset === 'NORMAL_ANN' &&
+            input.units === 'metric' &&
+            input.datatypeId === undefined &&
+            err.data?.status === 500 &&
+            err.data.upstreamMessage ===
+              'An unexpected error occured while servicing your request.';
+          throw ctx.fail(
+            'service_unavailable',
+            err.message,
+            broadAnnualMetricFailure
+              ? {
+                  recovery: {
+                    hint: 'NOAA CDO has returned this HTTP 500 for unfiltered NORMAL_ANN requests with units=metric. Try again and omit units, set units=standard, or narrow datatypeId to the elements you need.',
+                  },
+                }
+              : undefined,
+          );
+        }
         if (err.code === JsonRpcErrorCode.InvalidParams) {
           if (isUpstreamTokenRejection(err)) throw ctx.fail('upstream_auth_failed', err.message);
           throw ctx.fail(
@@ -546,7 +466,6 @@ export const noaaClimateFetchData = tool('noaa_climate_fetch_data', {
       throw err;
     }
 
-    const dataset = input.datasetId.toUpperCase();
     const sentinel =
       input.units === 'metric' ? 25399.75 : input.units === 'standard' ? 999.99 : 99999;
     let missingCount = 0;
@@ -566,8 +485,8 @@ export const noaaClimateFetchData = tool('noaa_climate_fetch_data', {
             ...(slots[2] !== undefined && { source: slots[2] }),
             ...(slots[3] !== undefined && { observationTime: slots[3] }),
           }
-        : undefined;
-      if (flags?.quality?.trim()) qualityCount++;
+        : summaryObservationFlags(dataset, rec.datatype, rec.attributes);
+      if (slots?.[1]?.trim()) qualityCount++;
       return {
         date: rec.date,
         datatype: rec.datatype,
@@ -583,18 +502,7 @@ export const noaaClimateFetchData = tool('noaa_climate_fetch_data', {
         'NORMAL_* datasets are the superseded 1981–2010 normals; noaa_climate_get_normals serves the current 1991–2020 normals.',
       );
     if (input.units === undefined) notices.push(rawUnitsNotice(input.datasetId));
-    const offsetEndings = input.units === 'metric' ? METRIC_OFFSET_ENDINGS.get(dataset) : undefined;
-    const offsetConverted = offsetEndings
-      ? [...new Set(results.map((rec) => rec.datatype))].filter((datatype) =>
-          offsetEndings.some((ending) => datatype.endsWith(ending)),
-        )
-      : [];
-    if (offsetConverted.length)
-      notices.push(
-        `CDO mis-converts ${offsetConverted.join(', ')} on this page under units=metric: it subtracts 32 before scaling, as for a temperature, though degree days, temperature ranges, and standard deviations only scale. Values are kept as CDO returned them. Re-request with units omitted and convert the raw values: degree days are whole °F-days (multiply by 5/9 for °C-days); diurnal ranges and standard deviations are tenths °F (multiply by 1/18 for °C).`,
-      );
-    const specialNotice = isNormals ? specialValuesNotice(results, input.units) : undefined;
-    if (specialNotice) notices.push(specialNotice);
+    if (isNormals) notices.push(...legacyNormalsNotices(dataset, results, input.units));
     if (missingCount)
       notices.push(
         `${missingCount} missing precipitation observation(s) on this page; value is omitted and missing=true.`,
