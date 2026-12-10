@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.9.1](changelog/0.9.x/0.9.1.md) — 2026-12-10
+
+Preserves mixed-case NOAA station IDs, decodes monthly and annual observation flags, and adds a tornado rating filter.
+
 ## [0.9.0](changelog/0.9.x/0.9.0.md) — 2026-11-11
 
 Adds noaa_climate_get_normals for NOAA's 1991–2020 climate normals, and county FIPS, CDO location IDs, WFO, and end coordinates with a countyFips filter on storm events.
