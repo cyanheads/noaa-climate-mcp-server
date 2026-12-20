@@ -359,7 +359,7 @@ export const noaaClimateGetBillionDollarDisasters = tool(
           `Page is empty because offset ${input.offset} is past the end of ${result.totalCount} matching records in ${result.sourceFile}. Lower offset or reset it to 0.`,
         );
       } else if (result.totalCount === 0) {
-        notices.push(emptyNotice(input, result));
+        notices.push(emptyNotice(input, scope, result));
       } else if (result.totalCount > input.offset + shown) {
         const guidance = `Showing records ${input.offset + 1}–${input.offset + shown} of ${result.totalCount} matches in ${result.sourceFile}. Raise offset to page forward, or narrow with startYear/endYear, disasterType, or minCostInUsd.`;
         ctx.enrich.truncated({
@@ -383,7 +383,7 @@ export const noaaClimateGetBillionDollarDisasters = tool(
         }),
         // Only the per-event rows carry a national figure under a state scope.
         // The per-year state export publishes that state's own binned range.
-        ...(input.state !== undefined && !input.summary && { costBasis: 'national' as const }),
+        ...(scope !== 'US' && !input.summary && { costBasis: 'national' as const }),
       };
 
       return 'summaries' in result
@@ -455,10 +455,10 @@ function emptyNotice(
     startYear?: number | undefined;
     endYear?: number | undefined;
     disasterType?: string | undefined;
-    state?: string | undefined;
     minCostInUsd?: number | undefined;
     summary: boolean;
   },
+  scope: string,
   result: BillionDollarSource & {
     disasterTypesInFile?: string[] | undefined;
   },
@@ -511,7 +511,7 @@ function emptyNotice(
     );
   }
 
-  if (input.state !== undefined && input.summary) {
+  if (scope !== 'US' && input.summary) {
     parts.push(
       `A state scope reports binned cost ranges rather than point estimates, so a cost filter is compared against the top of the bin.`,
     );

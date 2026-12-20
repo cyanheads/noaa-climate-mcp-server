@@ -77,6 +77,17 @@ const EVENT_COLUMNS = [
   'Deaths',
 ];
 
+const SUMMARY_TYPES = [...DISASTER_TYPES, ALL_DISASTERS] as const;
+
+const CONFIDENCE_BOUND_COLUMNS = [
+  ['lower75', 'Lower 75'],
+  ['upper75', 'Upper 75'],
+  ['lower90', 'Lower 90'],
+  ['upper90', 'Upper 90'],
+  ['lower95', 'Lower 95'],
+  ['upper95', 'Upper 95'],
+] as const;
+
 /**
  * The unit sentence NCEI puts in each file's preamble.
  *
@@ -91,18 +102,44 @@ const DECLARED_UNIT_PATTERN =
 /** The export's compact date form, e.g. `20240924`. */
 const COMPACT_DATE_PATTERN = /^(\d{4})(\d{2})(\d{2})$/;
 
-/** A per-state binned cost, e.g. `2000-5000`. */
-const COST_RANGE_PATTERN = /^\s*(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)\s*$/;
+/** A four-digit calendar year cell, e.g. `1980` or `2024`. */
+const YEAR_PATTERN = /^[1-9]\d{3}$/;
 
-type ParsedExport = {
+/** A non-negative integer cell, e.g. `0`, `219`, `27`. */
+const NON_NEGATIVE_INTEGER_PATTERN = /^\d+$/;
+
+/** A non-negative decimal cell, e.g. `0`, `0.0`, `2756.4`. */
+const NON_NEGATIVE_NUMBER_PATTERN = /^\d+(?:\.\d+)?$/;
+
+/** A per-state binned cost, e.g. `2000-5000`. Applied to trimmed input. */
+const COST_RANGE_PATTERN = /^(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)$/;
+
+type ParsedEventRow = {
+  disaster: BillionDollarDisaster;
+  beginYear: number;
+  endYear: number;
+};
+
+type ParsedExportBase = {
   sourceFile: string;
   /** The unit word NCEI declared, e.g. `millions`. */
   declaredUnit: string;
-  /** Dollars per declared unit — the single place a cost is scaled. */
-  costMultiplier: number;
-  column: Map<string, number>;
-  rows: string[][];
+  firstYear?: number;
+  lastYear?: number;
 };
+
+type ParsedEventsExport = ParsedExportBase & {
+  kind: 'events';
+  rows: ParsedEventRow[];
+  disasterTypesInFile: string[];
+};
+
+type ParsedSummaryExport = ParsedExportBase & {
+  kind: 'time-series';
+  rows: DisasterYearSummary[];
+};
+
+type ParsedExport = ParsedEventsExport | ParsedSummaryExport;
 
 type CachedExport = { parsed: ParsedExport; fetchedAtMs: number };
 
@@ -111,12 +148,64 @@ function isMissingUpstreamFile(error: unknown): boolean {
   return error instanceof McpError && error.data?.status === 404;
 }
 
-/** Parse a numeric cell, treating blank and non-numeric text as absent. */
-function toNumber(value: string | undefined): number | undefined {
-  const trimmed = value?.trim();
-  if (!trimmed) return undefined;
+/** Throw a `malformed_export` serialization error for an invalid CSV cell. */
+function malformedCell(sourceFile: string, column: string): never {
+  throw serializationError(
+    `Billion-dollar disasters export ${sourceFile} contains an invalid ${column} value.`,
+    { reason: 'malformed_export', sourceFile, column },
+  );
+}
+
+/** Parse a four-digit calendar year cell strictly, throwing `malformed_export` otherwise. */
+function parseYearCell(sourceFile: string, value: string): number {
+  const trimmed = value.trim();
+  if (!YEAR_PATTERN.test(trimmed)) malformedCell(sourceFile, 'Year');
+  return Number(trimmed);
+}
+
+/** Parse a non-negative integer cell strictly, throwing `malformed_export` otherwise. */
+function parseIntegerCell(sourceFile: string, column: string, value: string): number {
+  const trimmed = value.trim();
+  if (!NON_NEGATIVE_INTEGER_PATTERN.test(trimmed)) malformedCell(sourceFile, column);
   const parsed = Number(trimmed);
-  return Number.isFinite(parsed) ? parsed : undefined;
+  if (!Number.isSafeInteger(parsed)) malformedCell(sourceFile, column);
+  return parsed;
+}
+
+/**
+ * Scale one cost cell from the unit its file declares to whole dollars.
+ *
+ * The single conversion site in the module. Rounding is safe rather than
+ * lossy: NCEI writes at most one decimal place, so the smallest step is
+ * 100,000 dollars in a millions file and 100,000,000 in a billions one, and
+ * the rounding only removes binary-float dust.
+ */
+function toUsd(sourceFile: string, costMultiplier: number, column: string, value: string): number {
+  const trimmed = value.trim();
+  if (!NON_NEGATIVE_NUMBER_PATTERN.test(trimmed)) malformedCell(sourceFile, column);
+  const parsed = Number(trimmed);
+  const scaled = Math.round(parsed * costMultiplier);
+  if (!Number.isFinite(parsed) || !Number.isFinite(scaled)) malformedCell(sourceFile, column);
+  return scaled;
+}
+
+/** Parse a per-state `<low>-<high>` cost bin strictly, rejecting inverted or malformed cells. */
+function parseCostRangeCell(
+  sourceFile: string,
+  costMultiplier: number,
+  column: string,
+  value: string,
+): { low: number; high: number } {
+  const matched = COST_RANGE_PATTERN.exec(value.trim());
+  const lowRaw = matched?.[1];
+  const highRaw = matched?.[2];
+  if (lowRaw === undefined || highRaw === undefined || Number(lowRaw) > Number(highRaw)) {
+    malformedCell(sourceFile, column);
+  }
+  return {
+    low: toUsd(sourceFile, costMultiplier, column, lowRaw),
+    high: toUsd(sourceFile, costMultiplier, column, highRaw),
+  };
 }
 
 /**
@@ -144,50 +233,29 @@ export class BillionDollarDisastersService {
 
   /** Individual disasters, filtered and paged. */
   async searchEvents(query: DisasterQuery, ctx: Context): Promise<DisasterEventsResult> {
-    const parsed = await this.loadExport(exportName('events', query.state), query.state, ctx);
-    const { column } = parsed;
+    const parsed = await this.loadExport('events', query.state, ctx);
 
-    const disasterTypesInFile = new Set<string>();
-    const years: number[] = [];
     const disasters: BillionDollarDisaster[] = [];
     let totalCount = 0;
 
     for (const row of parsed.rows) {
-      const cell = (name: string) => row[column.get(name) ?? -1] ?? '';
-      const beginDate = toIsoDate(cell('Begin Date'));
-      const endDate = toIsoDate(cell('End Date'));
-      const beginYear = Number(beginDate.slice(0, 4));
-      const endYear = Number(endDate.slice(0, 4));
-      const disasterType = cell('Disaster').trim();
-
-      if (disasterType) disasterTypesInFile.add(disasterType);
-      // Both ends, because the year filter below matches on overlap. A span
-      // read from begin years alone reports the file as ending before a row
-      // the same response returned.
-      if (Number.isFinite(beginYear)) years.push(beginYear);
-      if (Number.isFinite(endYear)) years.push(endYear);
-
-      if (query.disasterType !== undefined && disasterType !== query.disasterType) continue;
+      if (query.disasterType !== undefined && row.disaster.disasterType !== query.disasterType) {
+        continue;
+      }
       // Overlap, not begin-year: four disasters in the corpus run across a New
       // Year, and a range that covers either end of one should return it.
-      if (query.startYear !== undefined && endYear < query.startYear) continue;
-      if (query.endYear !== undefined && beginYear > query.endYear) continue;
-
-      const cpiAdjustedCostInUsd = this.toUsd(parsed, cell('CPI-Adjusted Cost'));
-      const unadjustedCostInUsd = this.toUsd(parsed, cell('Unadjusted Cost'));
-      if (query.minCostInUsd !== undefined && cpiAdjustedCostInUsd < query.minCostInUsd) continue;
+      if (query.startYear !== undefined && row.endYear < query.startYear) continue;
+      if (query.endYear !== undefined && row.beginYear > query.endYear) continue;
+      if (
+        query.minCostInUsd !== undefined &&
+        row.disaster.cpiAdjustedCostInUsd < query.minCostInUsd
+      ) {
+        continue;
+      }
 
       totalCount++;
       if (totalCount > query.offset && disasters.length < query.limit) {
-        disasters.push({
-          name: cell('Name').trim(),
-          disasterType,
-          beginDate,
-          endDate,
-          cpiAdjustedCostInUsd,
-          unadjustedCostInUsd,
-          deaths: toNumber(cell('Deaths')) ?? 0,
-        });
+        disasters.push({ ...row.disaster });
       }
     }
 
@@ -199,35 +267,28 @@ export class BillionDollarDisastersService {
     });
 
     return {
-      ...describeSource(parsed, years),
+      ...describeSource(parsed),
       disasters,
       totalCount,
-      disasterTypesInFile: [...disasterTypesInFile].sort(),
+      disasterTypesInFile: [...parsed.disasterTypesInFile],
     };
   }
 
   /** Per-year counts and costs by disaster class, filtered and paged. */
   async searchSummaries(query: DisasterQuery, ctx: Context): Promise<DisasterSummaryResult> {
-    const parsed = await this.loadExport(exportName('time-series', query.state), query.state, ctx);
-    const { column } = parsed;
+    const parsed = await this.loadExport('time-series', query.state, ctx);
 
-    const years: number[] = [];
     const summaries: DisasterYearSummary[] = [];
     let totalCount = 0;
 
     for (const row of parsed.rows) {
-      const cell = (name: string) => row[column.get(name) ?? -1] ?? '';
-      const year = toNumber(cell('Year'));
-      if (year === undefined) continue;
-      years.push(year);
+      if (query.startYear !== undefined && row.year < query.startYear) continue;
+      if (query.endYear !== undefined && row.year > query.endYear) continue;
 
-      if (query.startYear !== undefined && year < query.startYear) continue;
-      if (query.endYear !== undefined && year > query.endYear) continue;
-
-      const tallies = [...DISASTER_TYPES, ALL_DISASTERS]
-        .filter((type) => query.disasterType === undefined || type === query.disasterType)
-        .map((type) => this.readTally(parsed, column, cell, type))
-        .filter((tally) => tally !== undefined);
+      const tallies =
+        query.disasterType === undefined
+          ? row.byDisasterType
+          : row.byDisasterType.filter((tally) => tally.disasterType === query.disasterType);
       if (tallies.length === 0) continue;
 
       if (query.minCostInUsd !== undefined && !reachesCost(tallies, query, query.minCostInUsd)) {
@@ -236,7 +297,16 @@ export class BillionDollarDisastersService {
 
       totalCount++;
       if (totalCount > query.offset && summaries.length < query.limit) {
-        summaries.push({ year, byDisasterType: tallies });
+        summaries.push({
+          year: row.year,
+          byDisasterType: tallies.map((tally) => ({
+            ...tally,
+            ...(tally.confidenceBoundsInUsd && {
+              confidenceBoundsInUsd: { ...tally.confidenceBoundsInUsd },
+            }),
+            ...(tally.costRangeInUsd && { costRangeInUsd: { ...tally.costRangeInUsd } }),
+          })),
+        });
       }
     }
 
@@ -247,97 +317,26 @@ export class BillionDollarDisastersService {
       returned: summaries.length,
     });
 
-    return { ...describeSource(parsed, years), summaries, totalCount };
-  }
-
-  /**
-   * Scale one cost cell from the unit its file declares to whole dollars.
-   *
-   * The single conversion site in the module. Rounding is safe rather than
-   * lossy: NCEI writes at most one decimal place, so the smallest step is
-   * 100,000 dollars in a millions file and 100,000,000 in a billions one, and
-   * the rounding only removes binary-float dust.
-   */
-  private toUsd(parsed: ParsedExport, value: string): number {
-    return Math.round((toNumber(value) ?? 0) * parsed.costMultiplier);
-  }
-
-  /** Read one disaster class's columns out of a per-year row. */
-  private readTally(
-    parsed: ParsedExport,
-    column: Map<string, number>,
-    cell: (name: string) => string,
-    type: string,
-  ): DisasterTypeTally | undefined {
-    const eventCount = column.has(`${type} Count`) ? toNumber(cell(`${type} Count`)) : undefined;
-    if (eventCount === undefined) return undefined;
-
-    const tally: DisasterTypeTally = { disasterType: type, eventCount };
-
-    // The national export publishes a point estimate with confidence bands; the
-    // per-state exports publish a binned range and no point estimate at all.
-    // Which one a file carries is read off its header, not off the scope.
-    if (column.has(`${type} Cost`)) {
-      tally.costInUsd = this.toUsd(parsed, cell(`${type} Cost`));
-      const bounds = this.readConfidenceBounds(parsed, column, cell, type);
-      if (bounds) tally.confidenceBoundsInUsd = bounds;
-    }
-
-    if (column.has(`${type} Cost Range`)) {
-      const matched = COST_RANGE_PATTERN.exec(cell(`${type} Cost Range`));
-      if (matched) {
-        tally.costRangeInUsd = {
-          low: this.toUsd(parsed, matched[1] as string),
-          high: this.toUsd(parsed, matched[2] as string),
-        };
-      }
-    }
-
-    return tally;
-  }
-
-  /**
-   * Read one class's six confidence-bound columns, or nothing when the export
-   * does not publish them — the per-state files carry a binned range instead.
-   */
-  private readConfidenceBounds(
-    parsed: ParsedExport,
-    column: Map<string, number>,
-    cell: (name: string) => string,
-    type: string,
-  ): CostConfidenceBounds | undefined {
-    const bound = (edge: 'Lower' | 'Upper', level: number) => {
-      const name = `${type} ${edge} ${level}`;
-      return column.has(name) ? this.toUsd(parsed, cell(name)) : undefined;
-    };
-
-    const [lower75, upper75, lower90, upper90, lower95, upper95] = [
-      bound('Lower', 75),
-      bound('Upper', 75),
-      bound('Lower', 90),
-      bound('Upper', 90),
-      bound('Lower', 95),
-      bound('Upper', 95),
-    ];
-    if (
-      lower75 === undefined ||
-      upper75 === undefined ||
-      lower90 === undefined ||
-      upper90 === undefined ||
-      lower95 === undefined ||
-      upper95 === undefined
-    ) {
-      return undefined;
-    }
-    return { lower75, upper75, lower90, upper90, lower95, upper95 };
+    return { ...describeSource(parsed), summaries, totalCount };
   }
 
   /** Fetch, parse, and cache one export, evicting the least recently used. */
   private async loadExport(
-    file: string,
+    kind: 'events',
+    state: string | undefined,
+    ctx: Context,
+  ): Promise<ParsedEventsExport>;
+  private async loadExport(
+    kind: 'time-series',
+    state: string | undefined,
+    ctx: Context,
+  ): Promise<ParsedSummaryExport>;
+  private async loadExport(
+    kind: 'events' | 'time-series',
     state: string | undefined,
     ctx: Context,
   ): Promise<ParsedExport> {
+    const file = exportName(kind, state);
     const cached = this.exports.get(file);
     if (cached && Date.now() - cached.fetchedAtMs < CACHE_TTL_MS) {
       this.exports.delete(file);
@@ -401,7 +400,7 @@ export class BillionDollarDisastersService {
         { sourceFile: file },
       );
     }
-    const parsed = parseExport(file, text);
+    const parsed = parseExport(kind, file, text);
     this.exports.delete(file);
     this.exports.set(file, { parsed, fetchedAtMs: Date.now() });
     while (this.exports.size > MAX_CACHED_FILES) {
@@ -427,14 +426,19 @@ function exportName(kind: 'events' | 'time-series', state: string | undefined): 
  * mis-keys every column, so the header is found by name and everything above it
  * is read only for the unit.
  */
-function parseExport(sourceFile: string, text: string): ParsedExport {
+function parseExport(
+  kind: 'events' | 'time-series',
+  sourceFile: string,
+  text: string,
+): ParsedExport {
   const reader = new CsvStreamReader();
   const records = [...reader.push(text), ...reader.end()];
 
   const headerIndex = records.findIndex(
     (record) => record[0]?.trim() === 'Name' || record[0]?.trim() === 'State',
   );
-  if (headerIndex === -1) {
+  const headerRow = records[headerIndex];
+  if (!headerRow) {
     throw serializationError(
       `Billion-dollar disasters export ${sourceFile} has no recognizable header row — the export changed shape.`,
       { reason: 'malformed_export', sourceFile },
@@ -454,8 +458,8 @@ function parseExport(sourceFile: string, text: string): ParsedExport {
     );
   }
 
-  const header = (records[headerIndex] as string[]).map((name) => name.trim());
-  const events = sourceFile.startsWith('events-');
+  const header = headerRow.map((name) => name.trim());
+  const events = kind === 'events';
   const column = new Map(header.map((name, index) => [name, index]));
   const required = events ? EVENT_COLUMNS : ['State', 'Year'];
   const missing = required.filter((name) => !column.has(name));
@@ -465,7 +469,7 @@ function parseExport(sourceFile: string, text: string): ParsedExport {
       { reason: 'malformed_export', sourceFile, missing },
     );
   }
-  const rows = records
+  const rawRows = records
     .slice(headerIndex + 1)
     .filter((record) => record.length > 1 || record[0]?.trim());
   /** The CSV reader treats a quoted empty field as a blank line, so check the raw tail too. */
@@ -473,36 +477,184 @@ function parseExport(sourceFile: string, text: string): ParsedExport {
     sourceFile === 'events-DC.csv' &&
     header.length === EVENT_COLUMNS.length &&
     text.trimEnd().endsWith(EVENT_COLUMNS.join(','));
-  if (rows.length === 0 && !emptyDcArchive) {
+  if (rawRows.length === 0 && !emptyDcArchive) {
     throw serializationError(
       `Billion-dollar disasters export ${sourceFile} carried a header but no rows.`,
       { reason: 'malformed_export', sourceFile },
     );
   }
 
-  for (const row of rows) {
-    const cell = (name: string) => row[column.get(name) ?? -1]?.trim() ?? '';
-    const dated = events
-      ? COMPACT_DATE_PATTERN.test(cell('Begin Date')) && COMPACT_DATE_PATTERN.test(cell('End Date'))
-      : toNumber(cell('Year')) !== undefined;
-    if (!dated || row.length !== header.length) {
+  if (events) {
+    const rows: ParsedEventRow[] = [];
+    const years: number[] = [];
+    const disasterTypes = new Set<string>();
+    for (const row of rawRows) {
+      if (row.length !== header.length) {
+        throw serializationError(
+          `Billion-dollar disasters export ${sourceFile} contains an incomplete or undated row.`,
+          { reason: 'malformed_export', sourceFile },
+        );
+      }
+      const cell = (name: string) => row[column.get(name) ?? -1] ?? '';
+      const rawBegin = cell('Begin Date').trim();
+      const rawEnd = cell('End Date').trim();
+      if (!COMPACT_DATE_PATTERN.test(rawBegin) || !COMPACT_DATE_PATTERN.test(rawEnd)) {
+        throw serializationError(
+          `Billion-dollar disasters export ${sourceFile} contains an incomplete or undated row.`,
+          { reason: 'malformed_export', sourceFile },
+        );
+      }
+      const beginDate = toIsoDate(rawBegin);
+      const endDate = toIsoDate(rawEnd);
+      const beginYear = Number(beginDate.slice(0, 4));
+      const endYear = Number(endDate.slice(0, 4));
+      const disasterType = cell('Disaster').trim();
+      const cpiAdjustedCostInUsd = toUsd(
+        sourceFile,
+        costMultiplier,
+        'CPI-Adjusted Cost',
+        cell('CPI-Adjusted Cost'),
+      );
+      const unadjustedCostInUsd = toUsd(
+        sourceFile,
+        costMultiplier,
+        'Unadjusted Cost',
+        cell('Unadjusted Cost'),
+      );
+      const deaths = parseIntegerCell(sourceFile, 'Deaths', cell('Deaths'));
+
+      if (disasterType) disasterTypes.add(disasterType);
+      // Both ends, because the year filter matches on overlap. A span read
+      // from begin years alone reports the file as ending before a row the
+      // same response returned.
+      years.push(beginYear, endYear);
+      rows.push({
+        beginYear,
+        endYear,
+        disaster: {
+          name: cell('Name').trim(),
+          disasterType,
+          beginDate,
+          endDate,
+          cpiAdjustedCostInUsd,
+          unadjustedCostInUsd,
+          deaths,
+        },
+      });
+    }
+    return {
+      kind: 'events',
+      sourceFile,
+      declaredUnit,
+      rows,
+      ...(years.length > 0 && { firstYear: Math.min(...years), lastYear: Math.max(...years) }),
+      disasterTypesInFile: [...disasterTypes].sort(),
+    };
+  }
+
+  const rows: DisasterYearSummary[] = [];
+  const years: number[] = [];
+  for (const row of rawRows) {
+    if (row.length !== header.length) {
       throw serializationError(
         `Billion-dollar disasters export ${sourceFile} contains an incomplete or undated row.`,
         { reason: 'malformed_export', sourceFile },
       );
     }
+    const cell = (name: string) => row[column.get(name) ?? -1] ?? '';
+    const year = parseYearCell(sourceFile, cell('Year'));
+    years.push(year);
+
+    const byDisasterType: DisasterTypeTally[] = [];
+    for (const type of SUMMARY_TYPES) {
+      const tally = parseSummaryTally(sourceFile, costMultiplier, column, cell, type);
+      if (tally) byDisasterType.push(tally);
+    }
+    rows.push({ year, byDisasterType });
   }
-  return { sourceFile, declaredUnit, costMultiplier, column, rows };
+  return {
+    kind: 'time-series',
+    sourceFile,
+    declaredUnit,
+    rows,
+    ...(years.length > 0 && { firstYear: Math.min(...years), lastYear: Math.max(...years) }),
+  };
+}
+
+/** Parse and validate every column present for one disaster class in a per-year row. */
+function parseSummaryTally(
+  sourceFile: string,
+  costMultiplier: number,
+  column: Map<string, number>,
+  cell: (name: string) => string,
+  type: string,
+): DisasterTypeTally | undefined {
+  const countCol = `${type} Count`;
+  const costCol = `${type} Cost`;
+  const rangeCol = `${type} Cost Range`;
+
+  const eventCount = column.has(countCol)
+    ? parseIntegerCell(sourceFile, countCol, cell(countCol))
+    : undefined;
+  const costInUsd = column.has(costCol)
+    ? toUsd(sourceFile, costMultiplier, costCol, cell(costCol))
+    : undefined;
+  const confidenceBoundsInUsd = parseConfidenceBounds(
+    sourceFile,
+    costMultiplier,
+    column,
+    cell,
+    type,
+  );
+  const costRangeInUsd = column.has(rangeCol)
+    ? parseCostRangeCell(sourceFile, costMultiplier, rangeCol, cell(rangeCol))
+    : undefined;
+
+  if (eventCount === undefined) return undefined;
+
+  const tally: DisasterTypeTally = { disasterType: type, eventCount };
+  // The national export publishes a point estimate with confidence bands; the
+  // per-state exports publish a binned range and no point estimate at all.
+  // Which one a file carries is read off its header, not off the scope.
+  if (costInUsd !== undefined) {
+    tally.costInUsd = costInUsd;
+    if (confidenceBoundsInUsd) tally.confidenceBoundsInUsd = confidenceBoundsInUsd;
+  }
+  if (costRangeInUsd !== undefined) tally.costRangeInUsd = costRangeInUsd;
+  return tally;
+}
+
+/**
+ * Parse and validate every confidence-bound column present for one class,
+ * returning the full 6-bound band when the export publishes all six.
+ */
+function parseConfidenceBounds(
+  sourceFile: string,
+  costMultiplier: number,
+  column: Map<string, number>,
+  cell: (name: string) => string,
+  type: string,
+): CostConfidenceBounds | undefined {
+  const parsed: Partial<CostConfidenceBounds> = {};
+  let count = 0;
+  for (const [key, suffix] of CONFIDENCE_BOUND_COLUMNS) {
+    const col = `${type} ${suffix}`;
+    if (!column.has(col)) continue;
+    parsed[key] = toUsd(sourceFile, costMultiplier, col, cell(col));
+    count++;
+  }
+  if (count !== CONFIDENCE_BOUND_COLUMNS.length) return undefined;
+  return parsed as CostConfidenceBounds;
 }
 
 /** What every read reports about the file it came from, including its real year span. */
-function describeSource(parsed: ParsedExport, years: number[]) {
+function describeSource(parsed: ParsedExport) {
   const source = {
     sourceFile: parsed.sourceFile,
     declaredCostUnit: `${parsed.declaredUnit} of dollars`,
   };
-  return years.length
-    ? { ...source, firstYear: Math.min(...years), lastYear: Math.max(...years) }
+  return parsed.firstYear !== undefined && parsed.lastYear !== undefined
+    ? { ...source, firstYear: parsed.firstYear, lastYear: parsed.lastYear }
     : source;
 }
 

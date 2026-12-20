@@ -617,6 +617,251 @@ describe('malformed exports', () => {
   );
 });
 
+describe('strict numeric and range cell validation', () => {
+  const EVENT_PREAMBLE_AND_HEADER = EVENTS_US_CSV.split('\n').slice(0, 3).join('\n');
+  const CA_EVENT_PREAMBLE_AND_HEADER = EVENTS_CA_CSV.split('\n').slice(0, 3).join('\n');
+
+  const eventCsvWithRow = (header: string, row: string) => `${header}\n${row}\n`;
+
+  /** Replace a single named column in the first data row of a time-series fixture. */
+  function mutateSummaryCell(csv: string, columnName: string, replacement: string): string {
+    const lines = csv.trimEnd().split('\n');
+    const headerIndex = lines.findIndex((line) => line.startsWith('State,'));
+    const header = (lines[headerIndex] as string)
+      .split(',')
+      .map((cell) => cell.replace(/^"|"$/g, '').trim());
+    const colIndex = header.indexOf(columnName);
+    if (colIndex === -1) throw new Error(`Column not found: ${columnName}`);
+    const row = (lines[headerIndex + 1] as string).split(',');
+    row[colIndex] = replacement;
+    lines[headerIndex + 1] = row.join(',');
+    return `${lines.join('\n')}\n`;
+  }
+
+  it('keeps real zero costs, decimal zeros, and zero deaths numeric in events exports', async () => {
+    const csv = eventCsvWithRow(
+      EVENT_PREAMBLE_AND_HEADER,
+      '"Zero Event (2024)",Flooding,20240101,20240102,0.0,0,0',
+    );
+    serveExports({ 'events-US.csv': csv });
+    const result = await service().searchEvents(query(), createMockContext());
+
+    expect(result.disasters).toEqual([
+      {
+        name: 'Zero Event (2024)',
+        disasterType: 'Flooding',
+        beginDate: '2024-01-01',
+        endDate: '2024-01-02',
+        cpiAdjustedCostInUsd: 0,
+        unadjustedCostInUsd: 0,
+        deaths: 0,
+      },
+    ]);
+  });
+
+  it('keeps real zero counts, decimal-zero costs/bounds, and equal-endpoint ranges valid in summaries', async () => {
+    const usCsv = mutateSummaryCell(
+      mutateSummaryCell(TIME_SERIES_US_CSV, 'Freeze Cost', '0.0'),
+      'Freeze Lower 75',
+      '0.0',
+    );
+    const caCsv = mutateSummaryCell(
+      mutateSummaryCell(TIME_SERIES_CA_CSV, 'Drought Cost Range', '0.0-0.0'),
+      'Flooding Cost Range',
+      ' 2000 - 2000 ',
+    );
+    serveExports({ 'time-series-US.csv': usCsv, 'time-series-CA.csv': caCsv });
+    const client = service();
+
+    const us = await client.searchSummaries(
+      query({ startYear: 1980, endYear: 1980 }),
+      createMockContext(),
+    );
+    const freeze = us.summaries[0]?.byDisasterType.find((t) => t.disasterType === 'Freeze');
+    expect(freeze?.eventCount).toBe(0);
+    expect(freeze?.costInUsd).toBe(0);
+    expect(freeze?.confidenceBoundsInUsd?.lower75).toBe(0);
+
+    const ca = await client.searchSummaries(
+      query({ state: 'CA', startYear: 1983, endYear: 1983 }),
+      createMockContext(),
+    );
+    const drought = ca.summaries[0]?.byDisasterType.find((t) => t.disasterType === 'Drought');
+    const flooding = ca.summaries[0]?.byDisasterType.find((t) => t.disasterType === 'Flooding');
+    expect(drought?.costRangeInUsd).toEqual({ low: 0, high: 0 });
+    expect(flooding?.costRangeInUsd).toEqual({ low: 2_000_000_000, high: 2_000_000_000 });
+  });
+
+  describe.each([
+    ['events-US.csv', undefined, EVENT_PREAMBLE_AND_HEADER, EVENTS_US_CSV],
+    ['events-CA.csv', 'CA', CA_EVENT_PREAMBLE_AND_HEADER, EVENTS_CA_CSV],
+  ] as const)('%s event cell validation', (file, state, header, validCsv) => {
+    it.each([
+      ['issue #78 repro row (?,,?)', 'Test,Flooding,19800410,19800417,?,,?'],
+      ['blank CPI-Adjusted Cost', 'Test,Flooding,19800410,19800417,,706.8,30'],
+      ['whitespace CPI-Adjusted Cost', 'Test,Flooding,19800410,19800417,   ,706.8,30'],
+      ['? CPI-Adjusted Cost', 'Test,Flooding,19800410,19800417,?,706.8,30'],
+      ['N/A CPI-Adjusted Cost', 'Test,Flooding,19800410,19800417,N/A,706.8,30'],
+      ['negative CPI-Adjusted Cost', 'Test,Flooding,19800410,19800417,-1.5,706.8,30'],
+      ['-0 CPI-Adjusted Cost', 'Test,Flooding,19800410,19800417,-0,706.8,30'],
+      ['NaN CPI-Adjusted Cost', 'Test,Flooding,19800410,19800417,NaN,706.8,30'],
+      ['Infinity CPI-Adjusted Cost', 'Test,Flooding,19800410,19800417,Infinity,706.8,30'],
+      ['scientific CPI-Adjusted Cost', 'Test,Flooding,19800410,19800417,1e3,706.8,30'],
+      ['hex CPI-Adjusted Cost', 'Test,Flooding,19800410,19800417,0x10,706.8,30'],
+      [
+        'overflowing CPI-Adjusted Cost',
+        `Test,Flooding,19800410,19800417,${'9'.repeat(308)},706.8,30`,
+      ],
+      ['blank Unadjusted Cost', 'Test,Flooding,19800410,19800417,2756.4,,30'],
+      ['? Unadjusted Cost', 'Test,Flooding,19800410,19800417,2756.4,?,30'],
+      ['N/A Unadjusted Cost', 'Test,Flooding,19800410,19800417,2756.4,N/A,30'],
+      ['negative Unadjusted Cost', 'Test,Flooding,19800410,19800417,2756.4,-5,30'],
+      ['Infinity Unadjusted Cost', 'Test,Flooding,19800410,19800417,2756.4,Infinity,30'],
+      ['scientific Unadjusted Cost', 'Test,Flooding,19800410,19800417,2756.4,1e309,30'],
+      ['blank Deaths', 'Test,Flooding,19800410,19800417,2756.4,706.8,'],
+      ['? Deaths', 'Test,Flooding,19800410,19800417,2756.4,706.8,?'],
+      ['N/A Deaths', 'Test,Flooding,19800410,19800417,2756.4,706.8,N/A'],
+      ['negative Deaths', 'Test,Flooding,19800410,19800417,2756.4,706.8,-1'],
+      ['-0 Deaths', 'Test,Flooding,19800410,19800417,2756.4,706.8,-0'],
+      ['decimal Deaths', 'Test,Flooding,19800410,19800417,2756.4,706.8,1.5'],
+      ['decimal-zero Deaths', 'Test,Flooding,19800410,19800417,2756.4,706.8,1.0'],
+      ['scientific Deaths', 'Test,Flooding,19800410,19800417,2756.4,706.8,1e2'],
+      [
+        'unsafe integer Deaths',
+        'Test,Flooding,19800410,19800417,2756.4,706.8,99999999999999999999',
+      ],
+      ['NaN Deaths', 'Test,Flooding,19800410,19800417,2756.4,706.8,NaN'],
+    ])('rejects %s before caching', async (_label, badRow) => {
+      const client = service();
+      const read = () =>
+        client.searchEvents(query(state === undefined ? {} : { state }), createMockContext());
+      serveExports({ [file]: eventCsvWithRow(header, badRow) });
+      const err = await rejection(read());
+      expect(err.code).toBe(JsonRpcErrorCode.SerializationError);
+      expect(err.data).toMatchObject({ reason: 'malformed_export', sourceFile: file });
+      expect(err.data?.recovery).toBeUndefined();
+
+      serveExports({ [file]: validCsv });
+      await expect(read()).resolves.toMatchObject({ sourceFile: file });
+      expect(fetch).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('time-series-US.csv cell validation', () => {
+    it.each([
+      ['blank Year', 'Year', ''],
+      ['? Year', 'Year', '?'],
+      ['negative Year', 'Year', '-1980'],
+      ['zero Year', 'Year', '0'],
+      ['four-zero Year', 'Year', '0000'],
+      ['3-digit Year', 'Year', '999'],
+      ['5-digit Year', 'Year', '10000'],
+      ['decimal Year', 'Year', '1980.5'],
+      ['scientific Year', 'Year', '2e3'],
+      ['blank Count', 'Drought Count', ''],
+      ['? All Disasters Count', 'All Disasters Count', '?'],
+      ['N/A Count', 'Flooding Count', 'N/A'],
+      ['negative Count', 'Drought Count', '-1'],
+      ['decimal Count', 'Drought Count', '1.5'],
+      ['scientific Count', 'Drought Count', '1e2'],
+      ['blank Cost', 'Drought Cost', ''],
+      ['? Cost', 'Drought Cost', '?'],
+      ['N/A Cost', 'All Disasters Cost', 'N/A'],
+      ['negative Cost', 'Drought Cost', '-1.2'],
+      ['-0 Cost', 'Drought Cost', '-0'],
+      ['NaN Cost', 'Drought Cost', 'NaN'],
+      ['Infinity Cost', 'Drought Cost', 'Infinity'],
+      ['scientific Cost', 'Drought Cost', '1e3'],
+      ['? Lower 75', 'Drought Lower 75', '?'],
+      ['blank Upper 75', 'Drought Upper 75', ''],
+      ['N/A Lower 90', 'Drought Lower 90', 'N/A'],
+      ['negative Upper 90', 'Drought Upper 90', '-0.1'],
+      ['NaN Lower 95', 'All Disasters Lower 95', 'NaN'],
+      ['Infinity Upper 95', 'All Disasters Upper 95', 'Infinity'],
+    ])('rejects %s before caching', async (_label, col, badValue) => {
+      const client = service();
+      const read = () => client.searchSummaries(query(), createMockContext());
+      serveExports({ 'time-series-US.csv': mutateSummaryCell(TIME_SERIES_US_CSV, col, badValue) });
+      const err = await rejection(read());
+      expect(err.code).toBe(JsonRpcErrorCode.SerializationError);
+      expect(err.data).toMatchObject({
+        reason: 'malformed_export',
+        sourceFile: 'time-series-US.csv',
+      });
+      expect(err.data?.recovery).toBeUndefined();
+
+      serveExports({ 'time-series-US.csv': TIME_SERIES_US_CSV });
+      await expect(read()).resolves.toMatchObject({ totalCount: 3 });
+      expect(fetch).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('time-series-CA.csv cell validation', () => {
+    it.each([
+      ['blank Year', 'Year', ''],
+      ['decimal Year', 'Year', '1983.5'],
+      ['negative Year', 'Year', '-1983'],
+      ['? Count', 'All Disasters Count', '?'],
+      ['text Count', 'All Disasters Count', 'bad'],
+      ['negative Count', 'Flooding Count', '-1'],
+      ['decimal Count', 'Flooding Count', '1.5'],
+      ['blank Cost Range', 'Drought Cost Range', ''],
+      ['whitespace Cost Range', 'Drought Cost Range', '   '],
+      ['? Cost Range', 'Drought Cost Range', '?'],
+      ['N/A Cost Range', 'Drought Cost Range', 'N/A'],
+      ['inverted integer Cost Range', 'All Disasters Cost Range', '5000-2000'],
+      ['inverted decimal Cost Range', 'Flooding Cost Range', '5000.5-5000.4'],
+      ['negative low Cost Range', 'Flooding Cost Range', '-100-500'],
+      ['negative high Cost Range', 'Flooding Cost Range', '100--500'],
+      ['single number Cost Range', 'Flooding Cost Range', '1000'],
+      ['missing high Cost Range', 'Flooding Cost Range', '1000-'],
+      ['missing low Cost Range', 'Flooding Cost Range', '-1000'],
+      ['scientific Cost Range', 'Flooding Cost Range', '1e3-2e3'],
+      ['NaN Cost Range', 'Flooding Cost Range', 'NaN-100'],
+      ['Infinity Cost Range', 'Flooding Cost Range', '0-Infinity'],
+      ['overflowing Cost Range', 'Flooding Cost Range', `${'9'.repeat(308)}-${'9'.repeat(308)}`],
+    ])('rejects %s before caching', async (_label, col, badValue) => {
+      const client = service();
+      const read = () => client.searchSummaries(query({ state: 'CA' }), createMockContext());
+      serveExports({ 'time-series-CA.csv': mutateSummaryCell(TIME_SERIES_CA_CSV, col, badValue) });
+      const err = await rejection(read());
+      expect(err.code).toBe(JsonRpcErrorCode.SerializationError);
+      expect(err.data).toMatchObject({
+        reason: 'malformed_export',
+        sourceFile: 'time-series-CA.csv',
+      });
+      expect(err.data?.recovery).toBeUndefined();
+
+      serveExports({ 'time-series-CA.csv': TIME_SERIES_CA_CSV });
+      await expect(read()).resolves.toMatchObject({ totalCount: 3 });
+      expect(fetch).toHaveBeenCalledTimes(2);
+    });
+
+    it('rejects pathological long cost-range inputs in linear time', async () => {
+      for (const badRange of [
+        `${' '.repeat(80_000)}!`,
+        `${'1'.repeat(80_000)}!`,
+        `${'1'.repeat(40_000)}-${'2'.repeat(40_000)}!`,
+      ]) {
+        serveExports({
+          'time-series-CA.csv': mutateSummaryCell(
+            TIME_SERIES_CA_CSV,
+            'Flooding Cost Range',
+            badRange,
+          ),
+        });
+        const start = process.threadCpuUsage();
+        const err = await rejection(
+          service().searchSummaries(query({ state: 'CA' }), createMockContext()),
+        );
+        const elapsed = process.threadCpuUsage(start);
+        expect(err.data).toMatchObject({ reason: 'malformed_export' });
+        expect(elapsed.user + elapsed.system).toBeLessThan(250_000);
+      }
+    });
+  });
+});
+
 describe('caching', () => {
   it('reads an export once and serves a second query from the cache', async () => {
     serveExports(NATIONAL_EXPORTS);

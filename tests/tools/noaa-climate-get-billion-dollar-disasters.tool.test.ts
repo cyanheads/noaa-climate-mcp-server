@@ -10,7 +10,7 @@ import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { noaaClimateGetBillionDollarDisasters as billionDollarDisasters } from '@/mcp-server/tools/definitions/noaa-climate-get-billion-dollar-disasters.tool.js';
-import { firstText } from '../helpers/content.js';
+import { allText, firstText } from '../helpers/content.js';
 import { contractFailure } from '../helpers/contract-failure.js';
 
 vi.mock(
@@ -28,7 +28,13 @@ import {
   BillionDollarDisastersService,
   getBillionDollarDisastersService,
 } from '@/services/billion-dollar-disasters/billion-dollar-disasters-service.js';
-import { EVENTS_DC_CSV, TIME_SERIES_US_CSV } from '../fixtures/billion-dollar-disasters.js';
+import {
+  EVENTS_CA_CSV,
+  EVENTS_DC_CSV,
+  EVENTS_US_CSV,
+  TIME_SERIES_CA_CSV,
+  TIME_SERIES_US_CSV,
+} from '../fixtures/billion-dollar-disasters.js';
 
 const ONE_BILLION = 1_000_000_000;
 
@@ -478,6 +484,30 @@ describe('archive download contract', () => {
       expect(malformed.text).toContain('malformed_export');
     });
 
+    it('rejects malformed numeric cells as malformed_export without caching the broken export', async () => {
+      const broken = summary
+        ? TIME_SERIES_US_CSV.replace(',40.7,', ',?,')
+        : `${EVENTS_US_CSV.split('\n').slice(0, 3).join('\n')}\nTest,Flooding,19800410,19800417,?,,?\n`;
+      const valid = summary ? TIME_SERIES_US_CSV : EVENTS_US_CSV;
+      vi.stubGlobal(
+        'fetch',
+        vi
+          .fn()
+          .mockResolvedValueOnce(new Response(broken))
+          .mockResolvedValueOnce(new Response(valid)),
+      );
+      const failure = await contractFailure(billionDollarDisasters, { summary, limit: 1 });
+      expect(failure.code).toBe(JsonRpcErrorCode.SerializationError);
+      expect(failure.data.reason).toBe('malformed_export');
+      expect(failure.data.recovery?.hint).toContain('NCEI export changed shape');
+      expect(failure.text).toContain('malformed_export');
+      expect(failure.text).toContain('NCEI export changed shape');
+
+      const retry = await runToolContract(billionDollarDisasters, { summary, limit: 1 });
+      expect(retry.isError).not.toBe(true);
+      expect(fetch).toHaveBeenCalledTimes(2);
+    });
+
     it.each([
       [429, JsonRpcErrorCode.RateLimited],
       [504, JsonRpcErrorCode.Timeout],
@@ -726,6 +756,130 @@ describe('cost basis on a state scope', () => {
 
     expect(output.costBasis).toBeUndefined();
   });
+
+  it.each(['US', ' us ', 'Us'])(
+    'omits costBasis and state-share text for explicit national state %j on both surfaces',
+    async (state) => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response(EVENTS_US_CSV)),
+      );
+      vi.mocked(getBillionDollarDisastersService).mockReturnValue(
+        new BillionDollarDisastersService(),
+      );
+      const explicit = await runToolContract(billionDollarDisasters, { state, limit: 1 });
+      const omitted = await runToolContract(billionDollarDisasters, { limit: 1 });
+
+      expect(explicit.isError).not.toBe(true);
+      expect(explicit.structuredContent).toEqual(omitted.structuredContent);
+      expect(explicit.structuredContent).toMatchObject({
+        scope: 'US',
+        sourceFile: 'events-US.csv',
+      });
+      expect(explicit.structuredContent).not.toHaveProperty('costBasis');
+
+      const explicitText = allText(explicit.content);
+      const omittedText = allText(omitted.content);
+      expect(explicitText).toBe(omittedText);
+      expect(explicitText).not.toContain('not a US share');
+      expect(explicitText).not.toContain('**Cost basis:**');
+    },
+  );
+
+  it('keeps costBasis and state-share text for a real state export through the real service', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(EVENTS_CA_CSV)),
+    );
+    vi.mocked(getBillionDollarDisastersService).mockReturnValue(
+      new BillionDollarDisastersService(),
+    );
+    const response = await runToolContract(billionDollarDisasters, { state: 'CA', limit: 1 });
+    expect(response.structuredContent).toMatchObject({
+      scope: 'CA',
+      sourceFile: 'events-CA.csv',
+      costBasis: 'national',
+    });
+    const text = allText(response.content);
+    expect(text).toContain('**Cost basis:** national');
+    expect(text).toContain('not a CA share');
+  });
+
+  it.each(['US', ' us '])(
+    'preserves raw %j forwarding to the service while resolving scope to US',
+    async (state) => {
+      const searchEvents = vi.fn().mockResolvedValue({
+        ...NATIONAL_SOURCE,
+        disasters: [HELENE],
+        totalCount: 1,
+        disasterTypesInFile: ['Tropical Cyclone'],
+      });
+      mockService({ searchEvents });
+      const output = await run({ state, limit: 1 }).result;
+
+      expect(output.scope).toBe('US');
+      expect(output.costBasis).toBeUndefined();
+      expect(searchEvents).toHaveBeenCalledWith({ state, limit: 1, offset: 0 }, expect.anything());
+    },
+  );
+
+  it.each(['US', ' us '])(
+    'omits state binned-cost guidance in empty summary mode for explicit national state %j',
+    async (state) => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response(TIME_SERIES_US_CSV)),
+      );
+      vi.mocked(getBillionDollarDisastersService).mockReturnValue(
+        new BillionDollarDisastersService(),
+      );
+      const explicit = await runToolContract(billionDollarDisasters, {
+        state,
+        summary: true,
+        startYear: 2026,
+        minCostInUsd: 1,
+      });
+      const omitted = await runToolContract(billionDollarDisasters, {
+        summary: true,
+        startYear: 2026,
+        minCostInUsd: 1,
+      });
+
+      expect(explicit.isError).not.toBe(true);
+      expect(explicit.structuredContent).toEqual(omitted.structuredContent);
+      const explicitNotice = (explicit.structuredContent as { notice?: string }).notice ?? '';
+      const explicitText = allText(explicit.content);
+      for (const surface of [explicitNotice, explicitText]) {
+        expect(surface).not.toContain('binned cost ranges');
+        expect(surface).not.toContain('top of the bin');
+      }
+    },
+  );
+
+  it.each([
+    ['with minCostInUsd', { state: 'CA', summary: true, startYear: 2026, minCostInUsd: 1 }],
+    ['without minCostInUsd', { state: 'CA', summary: true, startYear: 2026 }],
+  ])(
+    'keeps state binned-cost guidance in empty summary mode for CA (%s) on both surfaces',
+    async (_label, input) => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response(TIME_SERIES_CA_CSV)),
+      );
+      vi.mocked(getBillionDollarDisastersService).mockReturnValue(
+        new BillionDollarDisastersService(),
+      );
+      const response = await runToolContract(billionDollarDisasters, input);
+
+      expect(response.isError).not.toBe(true);
+      const notice = (response.structuredContent as { notice?: string }).notice ?? '';
+      const text = allText(response.content);
+      for (const surface of [notice, text]) {
+        expect(surface).toContain('binned cost ranges');
+        expect(surface).toContain('top of the bin');
+      }
+    },
+  );
 });
 
 describe('definition language', () => {
