@@ -6,7 +6,12 @@
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
-import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
+import {
+  ATTR_MCP_TOOL_NAME,
+  createCounter,
+  escapeMarkdownInline,
+} from '@cyanheads/mcp-ts-core/utils';
+import { getPaginationConfig } from '@/config/server-config.js';
 import { upstreamOutageReason } from '@/mcp-server/tools/definitions/shared/upstream-availability.js';
 import {
   applyPageLimit,
@@ -20,6 +25,9 @@ import type { NormalsRecord, NormalsResult } from '@/services/normals/types.js';
 
 const MAX_LIMIT = 1000;
 const MAX_DATATYPES = 50;
+const MAX_INPUT_IDS = getPaginationConfig().clampLimits ? 1000 : MAX_DATATYPES;
+const TOOL_NAME = 'noaa_climate_get_normals';
+let datatypeClampCounter: ReturnType<typeof createCounter> | undefined;
 
 /** Completeness flags that mark a normal computed from fewer years, or estimated. */
 const QUALIFIED_COMPLETENESS = new Set(['R', 'P', 'E']);
@@ -36,7 +44,7 @@ const UNCHANGED_ON_RETRY = {
   },
 };
 
-export const noaaClimateGetNormals = tool('noaa_climate_get_normals', {
+export const noaaClimateGetNormals = tool(TOOL_NAME, {
   title: 'Get NOAA 1991–2020 Climate Normals',
   description:
     "Fetch one station's 1991–2020 U.S. Climate Normals, NOAA's current 30-year baseline, for comparing an observed day, month, season, or year against normal. Covers monthly, daily, hourly, and annual/seasonal normals of temperature, precipitation, snowfall, degree days, and the other NCEI normals elements, and needs no token. noaa_climate_fetch_data's NORMAL_* datasets are the superseded 1981–2010 normals. stationId is a GHCN-Daily ID such as USW00024233; about 15,600 stations carry monthly, daily, and annual/seasonal normals, about 470 (nearly all USW stations) hourly normals, and precipitation-only stations carry no temperature normals. Values stay in NCEI's native units — °F, inches, °F-days, hPa — and are never converted; a record carries its unit wherever that unit was verified. Each record carries NCEI's completeness flag and the years of data behind it: S is standard, while R, P, and E mark normals built from fewer years or estimated from neighboring stations. A -9999 value comes back as missing=true with no value. An unknown station and a station without normals both return no records.",
@@ -52,9 +60,9 @@ export const noaaClimateGetNormals = tool('noaa_climate_get_normals', {
         'Which normals product to read: monthly (rows "01"–"12"), daily (rows "01-01"–"12-31", including "02-29"), hourly (rows "01-01T00:00:00"–"12-31T23:00:00" in local standard time; month required), or annualseasonal (one row with no date — the period is the datatype prefix: ANN annual, DJF/MAM/JJA/SON seasons).',
       ),
     datatypeId: identifierArrayFilter(
-      "Normals datatype IDs to read (1–50), uppercased before sending. Each must carry the granularity's prefix: MLY- for monthly; DLY-, MTD- (month-to-date), or YTD- (year-to-date) for daily; HLY- for hourly; ANN-, DJF-, MAM-, JJA-, or SON- for annualseasonal. Omitted, monthly reads MLY-TAVG-NORMAL, MLY-TMAX-NORMAL, MLY-TMIN-NORMAL, MLY-PRCP-NORMAL, and MLY-SNOW-NORMAL; annualseasonal the same five with ANN-; daily DLY-TAVG-NORMAL, DLY-TMAX-NORMAL, and DLY-TMIN-NORMAL; hourly HLY-TEMP-NORMAL and HLY-DEWP-NORMAL. NCEI's documentation for each product lists the rest — degree days such as MLY-HTDD-NORMAL, standard deviations, percentiles, and frost dates.",
+      "Supply 1–1000 normals datatype IDs (1–50 with NOAA_CLAMP_LIMITS=false). IDs are trimmed, uppercased and deduplicated in order. Only the first 50 distinct IDs are queried. Request omittedDatatypeIds separately. Each must carry the granularity's prefix: MLY- for monthly; DLY-, MTD- (month-to-date), or YTD- (year-to-date) for daily; HLY- for hourly; ANN-, DJF-, MAM-, JJA-, or SON- for annualseasonal. Omitted, monthly reads MLY-TAVG-NORMAL, MLY-TMAX-NORMAL, MLY-TMIN-NORMAL, MLY-PRCP-NORMAL, and MLY-SNOW-NORMAL; annualseasonal the same five with ANN-; daily DLY-TAVG-NORMAL, DLY-TMAX-NORMAL, and DLY-TMIN-NORMAL; hourly HLY-TEMP-NORMAL and HLY-DEWP-NORMAL. NCEI's documentation for each product lists the rest — degree days such as MLY-HTDD-NORMAL, standard deviations, percentiles, and frost dates.",
     )
-      .max(MAX_DATATYPES, `Request at most ${MAX_DATATYPES} datatypes per call.`)
+      .max(MAX_INPUT_IDS, `Request at most ${MAX_INPUT_IDS} datatypes per call.`)
       .optional(),
     month: z
       .number()
@@ -80,6 +88,12 @@ export const noaaClimateGetNormals = tool('noaa_climate_get_normals', {
 
   output: z.object({
     station: z.string().describe('The bare GHCN-Daily station ID that was read.'),
+    omittedDatatypeIds: z
+      .array(z.string())
+      .optional()
+      .describe(
+        'Distinct normalized IDs beyond the first 50, in request order. Omitted when all IDs were sent.',
+      ),
     granularity: z
       .enum(['monthly', 'daily', 'hourly', 'annualseasonal'])
       .describe('The normals product that was read.'),
@@ -161,7 +175,7 @@ export const noaaClimateGetNormals = tool('noaa_climate_get_normals', {
       .string()
       .optional()
       .describe(
-        'Composed guidance: station ID normalization, limit clamping, missing values and non-standard completeness on this page, requested datatypes no row carries, unlabeled units, no records, and paging. Omitted when none applies.',
+        'Guidance on station ID normalization, page and datatype limits, missing values and non-standard completeness on this page, queried datatypes no row carries, unlabeled units, no records, and paging. Omitted when none applies.',
       ),
   },
 
@@ -194,12 +208,12 @@ export const noaaClimateGetNormals = tool('noaa_climate_get_normals', {
   async handler(input, ctx) {
     const spec = NORMALS_GRANULARITIES[input.granularity];
     const station = normalizeGhcnStationId(input.stationId);
-    const datatypes = input.datatypeId
+    const requested = input.datatypeId
       ? [...new Set(input.datatypeId.map((id) => id.trim().toUpperCase()))]
       : [...spec.defaults];
 
     const prefixed = new RegExp(`^(?:${spec.prefixes.join('|')})-[A-Z0-9-]+$`);
-    const foreign = datatypes.filter((id) => !prefixed.test(id));
+    const foreign = requested.filter((id) => !prefixed.test(id));
     if (foreign.length > 0) {
       throw ctx.fail(
         'validation_error',
@@ -219,13 +233,26 @@ export const noaaClimateGetNormals = tool('noaa_climate_get_normals', {
       );
     }
 
-    const { limit, notice: clampNotice } = applyPageLimit(
-      input.limit,
-      MAX_LIMIT,
-      'noaa_climate_get_normals',
-      ctx,
-    );
+    const { limit, notice: clampNotice } = applyPageLimit(input.limit, MAX_LIMIT, TOOL_NAME, ctx);
     const notices: string[] = clampNotice ? [clampNotice] : [];
+    const datatypes = requested.slice(0, MAX_DATATYPES);
+    const omittedDatatypeIds = requested.slice(MAX_DATATYPES);
+    if (omittedDatatypeIds.length) {
+      notices.push(
+        `Queried the first ${MAX_DATATYPES} distinct datatype IDs (${omittedDatatypeIds.length} omitted). Pass omittedDatatypeIds as datatypeId in batches of up to ${MAX_DATATYPES}, each starting at offset 0.`,
+      );
+      ctx.log.info('Normals datatype count clamped', {
+        toolName: TOOL_NAME,
+        requestedCount: requested.length,
+        appliedCount: datatypes.length,
+      });
+      datatypeClampCounter ??= createCounter(
+        'noaa.normals.datatypes_clamped',
+        'Normals calls with more distinct datatype IDs than the request ceiling',
+        '{calls}',
+      );
+      datatypeClampCounter.add(1, { [ATTR_MCP_TOOL_NAME]: TOOL_NAME });
+    }
     if (station !== input.stationId) {
       notices.push(`Normalized station ID: ${JSON.stringify(input.stationId)} → ${station}.`);
     }
@@ -302,11 +329,19 @@ export const noaaClimateGetNormals = tool('noaa_climate_get_normals', {
     }
     if (notices.length > 0) ctx.enrich.notice(notices.join(' '));
 
-    return { station, granularity: input.granularity, results: page };
+    return {
+      station,
+      granularity: input.granularity,
+      results: page,
+      ...(omittedDatatypeIds.length > 0 && { omittedDatatypeIds }),
+    };
   },
 
   format(result) {
     const lines = [`**Station:** ${result.station} | **Granularity:** ${result.granularity}`];
+    if (result.omittedDatatypeIds) {
+      lines.push(`**omittedDatatypeIds:** ${result.omittedDatatypeIds.join(', ')}`);
+    }
     if (result.results.length === 0) {
       lines.push('', '_No records on this page._');
       return [{ type: 'text', text: lines.join('\n') }];

@@ -32,6 +32,16 @@ import { expectLinearCpu } from '../helpers/linear-cpu.js';
 
 const ADS = 'https://www.ncei.noaa.gov/access/services/data/v1';
 
+const clamps = vi.hoisted(() => ({ datatype: vi.fn(), page: vi.fn() }));
+vi.mock('@cyanheads/mcp-ts-core/utils', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@cyanheads/mcp-ts-core/utils')>()),
+  createCounter: (name: string) => {
+    if (name === 'noaa.normals.datatypes_clamped') return { add: clamps.datatype };
+    if (name === 'noaa.pagination.limit_clamped') return { add: clamps.page };
+    throw new Error(`Unexpected counter ${name}`);
+  },
+}));
+
 /** Past the summed 1 s + 2 s + 4 s retry backoff, each at most +25% jitter. */
 const BACKOFF_WINDOW_MS = 10_000;
 
@@ -93,6 +103,8 @@ async function failureAfterRetries(input: Record<string, unknown>) {
 const SEA_TAC = { stationId: 'USW00024233' };
 
 beforeEach(() => {
+  clamps.datatype.mockClear();
+  clamps.page.mockClear();
   initNormalsService();
 });
 
@@ -354,22 +366,127 @@ describe('datatypeId', () => {
     expect(sentParams(fetchMock).dataTypes).toBe(datatypeId.join(','));
   });
 
-  it('takes 50 datatypes and rejects 51 at input validation', async () => {
+  it('takes 50 datatypes and rejects 51 at input validation in strict mode', async () => {
+    vi.resetModules();
+    vi.stubEnv('NOAA_CLAMP_LIMITS', 'false');
+    const { noaaClimateGetNormals: strict } = await import(
+      '@/mcp-server/tools/definitions/noaa-climate-get-normals.tool.js'
+    );
+    expect(z.toJSONSchema(strict.input).properties?.datatypeId).toMatchObject({ maxItems: 50 });
     const ids = Array.from({ length: 51 }, (_, i) => `MLY-TEST-${i}`);
     expect(
-      noaaClimateGetNormals.input.safeParse({
+      strict.input.safeParse({
         ...SEA_TAC,
         granularity: 'monthly',
         datatypeId: ids.slice(0, 50),
       }).success,
     ).toBe(true);
-    const failure = await contractFailure(noaaClimateGetNormals, {
+    const failure = await contractFailure(strict, {
       ...SEA_TAC,
       granularity: 'monthly',
       datatypeId: ids,
     });
     expect(failure.code).toBe(JsonRpcErrorCode.InvalidParams);
     expect(failure.text).toContain('at most 50 datatypes');
+    expect(
+      strict.input.safeParse({
+        ...SEA_TAC,
+        granularity: 'monthly',
+        datatypeId: Array(51).fill('MLY-TAVG-NORMAL'),
+      }).success,
+    ).toBe(false);
+  });
+
+  const first = ['MLY-TAVG-NORMAL', ...Array.from({ length: 49 }, (_, i) => `MLY-TEST-${i}`)];
+  const extra = Array.from({ length: 10 }, (_, i) => `MLY-EXTRA-${9 - i}`);
+  const monthly = { ...SEA_TAC, granularity: 'monthly' } as const;
+
+  it('advertises the raw ceiling and checks all entries before fetching', async () => {
+    const fetchMock = serve(json(NO_ROWS_JSON));
+    expect(z.toJSONSchema(noaaClimateGetNormals.input).properties?.datatypeId).toMatchObject({
+      minItems: 1,
+      maxItems: 1000,
+    });
+    for (const datatypeId of [[], [...first, ' '], Array(1001).fill('MLY-TAVG-NORMAL')]) {
+      const failure = await contractFailure(noaaClimateGetNormals, { ...monthly, datatypeId });
+      expect(failure.code).toBe(JsonRpcErrorCode.InvalidParams);
+    }
+    const failure = await contractFailure(noaaClimateGetNormals, {
+      ...monthly,
+      datatypeId: [...first, ...extra.slice(0, 4), 'DLY-TEST'],
+    });
+    expect(failure.data.reason).toBe('validation_error');
+    expect(failure.text).toContain('DLY-TEST');
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(clamps.datatype).not.toHaveBeenCalled();
+  });
+
+  it.each([50, 60, 1000])(
+    'sends 50 distinct IDs from %i entries without a datatype clamp',
+    async (size) => {
+      const fetchMock = serve(json(MONTHLY_UNKNOWN_DATATYPE_JSON));
+      const { structured, text } = await call({
+        ...monthly,
+        datatypeId: [...first, ...Array(size - 50).fill(' mly-tavg-normal ')],
+      });
+      expect(sentParams(fetchMock).dataTypes).toBe(first.join(','));
+      expect(structured).not.toHaveProperty('omittedDatatypeIds');
+      expect(text).not.toContain('omittedDatatypeIds');
+      expect(clamps.datatype).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([0, 1, 11, 12])(
+    'pages only sent IDs and discloses the remainder at offset %i',
+    async (offset) => {
+      const fetchMock = serve(json(MONTHLY_UNKNOWN_DATATYPE_JSON));
+      const { structured, text } = await call({
+        ...monthly,
+        datatypeId: [' mly-tavg-normal ', ...first, ' mly-extra-9 ', ...extra],
+        limit: 1,
+        offset,
+      });
+      expect(sentParams(fetchMock).dataTypes).toBe(first.join(','));
+      expect(structured.effectiveQuery).toContain(`datatypes=[${first.join(', ')}]`);
+      expect(structured.totalCount).toBe(12);
+      expect(structured.results.map((r) => r.date)).toEqual(
+        offset === 12 ? [] : [String(offset + 1).padStart(2, '0')],
+      );
+      expect(structured.exhausted).toBe(offset === 12 ? true : undefined);
+      expect(structured.truncated).toBe(offset < 11 ? true : undefined);
+      expect(structured.omittedDatatypeIds).toEqual(extra);
+      expect(text).toContain(extra.join(', '));
+      expect(structured.notice).not.toContain('MLY-EXTRA');
+      for (const surface of [structured.notice, text]) {
+        expect(surface).toContain('first 50 distinct');
+        expect(surface).toContain('10 omitted');
+        expect(surface).toContain('omittedDatatypeIds');
+      }
+      expect(clamps.datatype).toHaveBeenCalledExactlyOnceWith(1, {
+        'mcp.tool.name': 'noaa_climate_get_normals',
+      });
+      expect(clamps.page).not.toHaveBeenCalled();
+    },
+  );
+
+  it('composes both clamps and the empty result without losing any omitted IDs', async () => {
+    serve(json(NO_ROWS_JSON));
+    const omitted = Array.from({ length: 950 }, (_, i) => `MLY-SKIP-${i}`);
+    const { structured, text } = await call({
+      ...monthly,
+      datatypeId: [...first, ...omitted],
+      limit: 2000,
+    });
+    expect(structured.totalCount).toBe(0);
+    expect(structured.omittedDatatypeIds).toEqual(omitted);
+    expect(text).toContain(omitted.join(', '));
+    for (const surface of [structured.notice, text]) {
+      expect(surface).toContain('950 omitted');
+      expect(surface).toContain('clamped to 1000');
+      expect(surface).toContain('No 1991–2020 normals');
+    }
+    expect(clamps.page).toHaveBeenCalledTimes(1);
+    expect(clamps.datatype).toHaveBeenCalledTimes(1);
   });
 
   it.each([
