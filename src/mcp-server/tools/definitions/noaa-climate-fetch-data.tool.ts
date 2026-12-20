@@ -13,19 +13,20 @@ import {
   identifierArrayFilter,
   identifierFilter,
   isoDateFilter,
+  MS_PER_DAY,
   normalizeStationId,
   pageLimitSchema,
   stationIdArrayFilter,
   stationNormalizationNotice,
   toCdoWireDate,
+  toUtcDayMillis,
   toUtcMillis,
 } from '@/mcp-server/tools/definitions/shared/validation.js';
 import { getCdoService } from '@/services/cdo/cdo-service.js';
 import { resolveCollectionTotal } from '@/services/cdo/pagination.js';
 import { legacyNormalsNotices } from './legacy-normals-notices.js';
+import { ghcnFlags } from './shared/ghcn-flags.js';
 import { summaryObservationFlags } from './summary-observation-flags.js';
-
-const MS_PER_DAY = 86_400_000;
 
 /** Dataset-qualified examples; other datatypes retain their own documented units. */
 function rawUnitsNotice(datasetId: string): string {
@@ -87,17 +88,6 @@ function maxSpanYearsForDataset(datasetId: string): number | undefined {
 }
 
 /**
- * Floor a validated CDO date to UTC midnight.
- *
- * The schema admits an optional time-of-day, and CDO's range rule reads the
- * calendar date alone — comparing raw milliseconds would reject a `T23:59:59`
- * end that CDO accepts.
- */
-function toUtcDayMillis(value: string): number {
-  return Math.floor(toUtcMillis(value) / MS_PER_DAY) * MS_PER_DAY;
-}
-
-/**
  * The latest `endDate` CDO accepts for a given start.
  *
  * Established by probing the live `/data` endpoint: acceptance holds while the
@@ -130,7 +120,7 @@ function daysBetween(start: string, end: string): number {
 export const noaaClimateFetchData = tool('noaa_climate_fetch_data', {
   title: 'Fetch NOAA Climate Observation Data',
   description:
-    'Fetch historical observation records from a NOAA CDO dataset for a given date range. Requires datasetId, startDate, and endDate; optionally filter stations, locations, and datatypes. The encoded query is limited to 4000 characters; reduce filters and make separate calls if exceeded. Sub-daily, daily, and radar datasets allow 1 year; GSOM/GSOY/NORMAL_MLY/NORMAL_ANN allow 10 years, through the end of the corresponding calendar month. NORMAL_* datasets are the superseded 1981–2010 normals, dated in the API proxy year 2010; for the current 1991–2020 normals use noaa_climate_get_normals. Request units=metric or units=standard: omitted units retain datatype-specific raw scales. Examples: GHCND TMAX/TMIN tenths °C, PRCP tenths mm, SNOW/SNWD whole mm; GSOM/GSOY temperature/precipitation °C/mm; NORMAL_* temperature normals tenths °F and precipitation normals hundredths inches; PRECIP_HLY/HPCP and PRECIP_15/QPCP hundredths inches. These examples are not universal conversion rules. Missing precipitation rows omit value and carry missing=true; GHCND flags expose quality-check failures without dropping values. Selected GSOM and GSOY flags identify sources and days of extremes, and GSOM flags can include counts of missing or flagged days.',
+    'Fetch historical observation records from a NOAA CDO dataset for a given date range. For multi-year GHCND observations at one station (TMAX, TMIN, PRCP, SNOW, SNWD, AWND), use noaa_climate_get_daily_summaries. Requires datasetId, startDate, and endDate; optionally filter stations, locations, and datatypes. The encoded query is limited to 4000 characters; reduce filters and make separate calls if exceeded. Sub-daily, daily, and radar datasets allow 1 year; GSOM/GSOY/NORMAL_MLY/NORMAL_ANN allow 10 years, through the end of the corresponding calendar month. NORMAL_* datasets are the superseded 1981–2010 normals, dated in the API proxy year 2010; for the current 1991–2020 normals use noaa_climate_get_normals. Request units=metric or units=standard: omitted units retain datatype-specific raw scales. Examples: GHCND TMAX/TMIN tenths °C, PRCP tenths mm, SNOW/SNWD whole mm; GSOM/GSOY temperature/precipitation °C/mm; NORMAL_* temperature normals tenths °F and precipitation normals hundredths inches; PRECIP_HLY/HPCP and PRECIP_15/QPCP hundredths inches. These examples are not universal conversion rules. Missing precipitation rows omit value and carry missing=true; GHCND flags expose quality-check failures without dropping values. Selected GSOM and GSOY flags identify sources and days of extremes, and GSOM flags can include counts of missing or flagged days.',
   annotations: { readOnlyHint: true, openWorldHint: true },
   input: z.object({
     datasetId: identifierFilter(
@@ -402,7 +392,7 @@ export const noaaClimateFetchData = tool('noaa_climate_fetch_data', {
             maxDays: daysBetween(input.startDate, maxEndDate),
             maxEndDate,
             recovery: {
-              hint: `Set endDate to ${maxEndDate} or earlier, or split the query into consecutive requests. For NORMAL_* datasets, the 1981–2010 normals, use startDate=2010-01-01 and endDate=2010-12-31; for 1991–2020 normals use noaa_climate_get_normals.`,
+              hint: `Set endDate to ${maxEndDate} or earlier, or split the query into consecutive requests.${dataset === 'GHCND' ? ' For one station and TMAX, TMIN, PRCP, SNOW, SNWD or AWND, use noaa_climate_get_daily_summaries for the full range.' : ''} For NORMAL_* datasets, the 1981–2010 normals, use startDate=2010-01-01 and endDate=2010-12-31; for 1991–2020 normals use noaa_climate_get_normals.`,
             },
           },
         );
@@ -476,17 +466,11 @@ export const noaaClimateFetchData = tool('noaa_climate_fetch_data', {
           (dataset === 'PRECIP_15' && rec.datatype === 'QPCP')) &&
         rec.value === sentinel;
       if (missing) missingCount++;
-      const slots =
-        dataset === 'GHCND' && rec.attributes !== undefined ? rec.attributes.split(',') : undefined;
-      const flags = slots
-        ? {
-            measurement: slots[0],
-            ...(slots[1] !== undefined && { quality: slots[1] }),
-            ...(slots[2] !== undefined && { source: slots[2] }),
-            ...(slots[3] !== undefined && { observationTime: slots[3] }),
-          }
-        : summaryObservationFlags(dataset, rec.datatype, rec.attributes);
-      if (slots?.[1]?.trim()) qualityCount++;
+      const flags =
+        dataset === 'GHCND' && rec.attributes !== undefined
+          ? ghcnFlags(rec.attributes)
+          : summaryObservationFlags(dataset, rec.datatype, rec.attributes);
+      if (flags && 'quality' in flags && flags.quality?.trim()) qualityCount++;
       return {
         date: rec.date,
         datatype: rec.datatype,

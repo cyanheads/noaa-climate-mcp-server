@@ -2,9 +2,9 @@
 
 **Server:** noaa-climate-mcp-server
 **Version:** 0.9.1
-**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.26`
+**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.27`
 **Engines:** Bun ≥1.4.4, Node ≥24.0.0
-**MCP SDK:** `@modelcontextprotocol/server` ^2.4.0
+**MCP SDK:** `@modelcontextprotocol/server` ^2.5.0
 **Zod:** ^4.6.7
 
 > **Read the framework docs first:** `node_modules/@cyanheads/mcp-ts-core/CLAUDE.md` contains the full API reference — builders, Context, error codes, exports, patterns. This file covers server-specific conventions only.
@@ -13,9 +13,9 @@
 
 ## Domain
 
-NOAA Climate Data Online (CDO) API v2 — historical weather data — plus three separate NCEI sources: the 1991–2020 U.S. Climate Normals (Access Data Service) and two bulk-CSV corpora, the Storm Events Database and Billion-Dollar Weather and Climate Disasters. 11 tools, 2 data resources, and 1 published agent skill:
+NOAA Climate Data Online (CDO) API v2, NCEI Access Data Service (Daily Summaries and 1991–2020 U.S. Climate Normals), Storm Events Database and Billion-Dollar Weather and Climate Disasters. 15 tools (14 enabled by default), 2 data resources and 1 published agent skill.
 
-- `noaa_climate_list_datasets` — list available CDO datasets
+- `noaa_climate_list_datasets` — list available CDO datasets with inclusive UTC day overlap after timestamp ordering
 - `noaa_climate_list_data_categories` — list measurement category groups
 - `noaa_climate_list_data_types` — list measurement labels by dataset or category
 - `noaa_climate_list_location_categories` — list the location categories that scope location search
@@ -23,18 +23,22 @@ NOAA Climate Data Online (CDO) API v2 — historical weather data — plus three
 - `noaa_climate_find_stations` — search weather stations by location, bounding box, dataset
 - `noaa_climate_get_station` — fetch full metadata for a single station
 - `noaa_climate_fetch_data` — fetch historical observations with date range validation and unit selection
-- `noaa_climate_get_normals` — read one station's 1991–2020 U.S. Climate Normals (monthly, daily, hourly, annual/seasonal) in NCEI's native units, with completeness flags; CDO's `NORMAL_*` datasets are the superseded 1981–2010 normals
+- `noaa_climate_get_daily_summaries` — keyless multi-year daily observations at one GHCN station. Return a page of dates and, with `CANVAS_PROVIDER_TYPE=duckdb`, stage series longer than a page for SQL.
+- `noaa_climate_dataframe_describe` and `noaa_climate_dataframe_query` — inspect and query a staged series by private `canvas_id` on the issuing process.
+- `noaa_climate_dataframe_drop` — delete that canvas only when `NOAA_ENABLE_DATAFRAME_DROP=true`.
+- `noaa_climate_get_normals` — read one station's 1991–2020 U.S. Climate Normals (monthly, daily, hourly, annual/seasonal) in NCEI's native units, with completeness flags; CDO's `NORMAL_*` datasets are the superseded 1981–2010 normals. Query the first 50 distinct normalized IDs and disclose `omittedDatatypeIds`. `NOAA_CLAMP_LIMITS=false` rejects arrays longer than 50.
 - `noaa_climate_search_storm_events` — search NCEI Storm Events for one year (severe-weather events, damage, casualties, narratives; county rows carry `cdoLocationId`, and `countyFips` selects one county)
-- `noaa_climate_get_billion_dollar_disasters` — query NCEI’s retired 1980–2024 Billion-Dollar Weather and Climate Disasters archive, per disaster or per year. Every successful response carries a retirement notice composed with paging guidance. CPI adjustments stay as archived, without current-price rebasing or an inferred base year; `coveredYears` stays row-derived. State shape is advertised as `^\s*[A-Za-z]{2}\s*$`; well-formed unavailable codes remain `unknown_state`.
+- `noaa_climate_get_billion_dollar_disasters` — query NCEI’s retired 1980–2024 Billion-Dollar Weather and Climate Disasters archive, per disaster or per year. Every successful response carries a retirement notice composed with paging guidance. CPI adjustments stay as archived, without current-price rebasing or an inferred base year; `coveredYears` stays row-derived and is absent for DC's empty event export. State shape is advertised as `^\s*[A-Za-z]{2}\s*$`; a missing national file yields `service_unavailable`, missing state files yield `unknown_state`.
 - `noaa://datasets` resource — all CDO datasets as injectable context
 - `noaa://stations/{stationId}` resource — station metadata by ID
 
-CDO station inputs share `stationIdFilter` / `stationIdArrayFilter` and `normalizeStationId` in `shared/validation.ts`: trim, uppercase the namespace and all-lowercase IDs, preserve mixed-case IDs, and prefix bare 11-character GHCN aliases; generic IDs remain opaque. `noaa_climate_get_normals` is the exception: `ghcnStationIdFilter` / `normalizeGhcnStationId` accept only a GHCN-Daily ID and send the bare form, uppercasing only an ID written all in lowercase because NCEI matches case-sensitively. Successful tools compose normalization notices; the station resource keeps its existing result shape. `/data` alone checks the actual encoded query against 4000 characters before retry/fetch. Fetch-data keeps raw CDO types distinct from its output: documented PRECIP_HLY/HPCP and PRECIP_15/QPCP missing sentinels omit `value` and set `missing: true`; GHCND and supported GSOM/GSOY elements gain dataset-specific `flags`. Missing/QC counts are page-local, and raw-unit guidance is datatype-qualified. All notices compose with clamp and paging guidance.
+CDO station inputs share `stationIdFilter` / `stationIdArrayFilter` and `normalizeStationId` in `shared/validation.ts`: trim, uppercase the namespace and all-lowercase IDs, preserve mixed-case IDs, and prefix bare 11-character GHCN aliases; generic IDs remain opaque. `noaa_climate_get_normals` and `noaa_climate_get_daily_summaries` share a narrower rule: `ghcnStationIdFilter` / `normalizeGhcnStationId` accept only a GHCN-Daily ID and send the bare form, uppercasing only an ID written all in lowercase because NCEI matches case-sensitively. Successful tools compose normalization notices; the station resource keeps its existing result shape. `/data` alone checks the actual encoded query against 4000 characters before retry/fetch. Fetch-data keeps raw CDO types distinct from its output: documented PRECIP_HLY/HPCP and PRECIP_15/QPCP missing sentinels omit `value` and set `missing: true`; GHCND and supported GSOM/GSOY elements gain dataset-specific `flags`. Missing/QC counts are page-local, and raw-unit guidance is datatype-qualified. All notices compose with clamp and paging guidance.
 
 **Services:**
 
 - `src/services/cdo/cdo-service.ts` — HTTP client with a 45-second CDO request budget covering retries and follow-up pages, `NOAA_CDO_TOKEN` header auth.
 - `src/services/storm-events/storm-events-service.ts` — NCEI bulk CSV. No token, no JSON envelope, no `resolveCollectionTotal()`. Resolves each year's `_c<publishDate>`-suffixed filename from the live directory index (it is not constructible), decompresses explicitly (the files carry no `Content-Encoding`), and streams a year through the shared CSV reader so the decompressed ~70 MB is never held. Caches the listing and two years of compressed bytes for six hours. Damage parsing lives in `damage.ts` — an empty cell is "not reported", never `0`. `countyCodes()` pads `STATE_FIPS`/`CZ_FIPS` and composes `cdoLocationId` only for `C` rows with a state code in 01–56 other than Alaska's 02; the projection and the `countyFips` filter both read it.
+- `src/services/access-data.ts` — shared NCEI request deadline, retries and row validation. `src/services/daily-summaries.ts` validates station dates and measurements. `src/services/canvas-accessor.ts` exposes the optional DataCanvas provider.
 - `src/services/normals/normals-service.ts` — NCEI Access Data Service (`/access/services/data/v1`) for 1991–2020 normals. No token. One dataset per granularity, every datatype named explicitly (the service's own monthly default omits `MLY-TAVG-NORMAL`), `units` never sent, rows of left-padded strings parsed into one record per datatype, a bounded timeout and a total deadline around `withRetry`. A datatype outside the verified `UNITS` table gets no `unit`.
 - `src/services/billion-dollar-disasters/billion-dollar-disasters-service.ts` — NCEI Billion-Dollar Disasters. No token, four small static CSVs (per-event and per-year, national and per-state), each opening with preamble lines ahead of the header. **Each file declares its own cost unit and they differ** — millions for per-event, billions for the national per-year, millions again for a per-state per-year — so the unit is parsed from the file's preamble and applied at one site, `toUsd()`, converting everything to whole US dollars. An unrecognized or absent unit is `malformed_export`, never a guess.
 - `src/services/csv/csv-stream-reader.ts` — the RFC 4180 reader both bulk-CSV services parse with.
@@ -167,16 +171,20 @@ See framework CLAUDE.md and the `api-errors` skill for the full auto-classificat
 src/
   index.ts                              # createApp() entry point
   config/
-    server-config.ts                    # Required NOAA_CDO_TOKEN (Zod schema)
+    server-config.ts                    # CDO token, page limits and dataframe deletion
   services/
     cdo/                                # CDO API client, pagination, raw types
     csv/                                # Shared streaming RFC 4180 reader
+    access-data.ts                      # Shared keyless request and row validation
+    daily-summaries.ts                  # Daily measurements and units
+    canvas-accessor.ts                  # Process-local SQL provider
+    fold-label.ts                       # Location and storm label comparison
     normals/                            # 1991–2020 normals: Access Data Service client, unit labels
     storm-events/                       # Storm Events listing, download, parsing
     billion-dollar-disasters/           # Disaster exports, unit normalization
   mcp-server/
     tools/definitions/
-      noaa-climate-*.tool.ts            # 11 tool definitions
+      noaa-climate-*.tool.ts            # 15 definitions, 14 enabled by default
       shared/                           # Shared validation and upstream routing
     resources/definitions/
       noaa-datasets.resource.ts         # Dataset catalog resource

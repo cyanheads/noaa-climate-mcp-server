@@ -1,6 +1,6 @@
 # noaa-climate-mcp-server - Directory Structure
 
-Generated on: 2026-12-10 15:52:36
+Generated on: 2026-12-20 01:49:41
 
 ```text
 noaa-climate-mcp-server/
@@ -160,14 +160,20 @@ noaa-climate-mcp-server/
 │   │   └── tools/
 │   │       └── definitions/
 │   │           ├── shared/
+│   │           │   ├── dataframe.ts
+│   │           │   ├── ghcn-flags.ts
 │   │           │   ├── upstream-auth.ts
 │   │           │   ├── upstream-availability.ts
 │   │           │   └── validation.ts
 │   │           ├── legacy-normals-notices.ts
+│   │           ├── noaa-climate-dataframe-describe.tool.ts
+│   │           ├── noaa-climate-dataframe-drop.tool.ts
+│   │           ├── noaa-climate-dataframe-query.tool.ts
 │   │           ├── noaa-climate-fetch-data.tool.ts
 │   │           ├── noaa-climate-find-locations.tool.ts
 │   │           ├── noaa-climate-find-stations.tool.ts
 │   │           ├── noaa-climate-get-billion-dollar-disasters.tool.ts
+│   │           ├── noaa-climate-get-daily-summaries.tool.ts
 │   │           ├── noaa-climate-get-normals.tool.ts
 │   │           ├── noaa-climate-get-station.tool.ts
 │   │           ├── noaa-climate-list-data-categories.tool.ts
@@ -193,6 +199,10 @@ noaa-climate-mcp-server/
 │   │   │   ├── damage.ts
 │   │   │   ├── storm-events-service.ts
 │   │   │   └── types.ts
+│   │   ├── access-data.ts
+│   │   ├── canvas-accessor.ts
+│   │   ├── daily-summaries.ts
+│   │   ├── fold-label.ts
 │   │   └── upstream-failure.ts
 │   └── index.ts
 ├── tests/
@@ -225,6 +235,7 @@ noaa-climate-mcp-server/
 │   │   ├── cdo-service.test.ts
 │   │   ├── cdo-upstream-500-retry.test.ts
 │   │   ├── csv-stream-reader.test.ts
+│   │   ├── fold-label.test.ts
 │   │   ├── normals-service.test.ts
 │   │   ├── storm-events-damage.test.ts
 │   │   └── storm-events-service.test.ts
@@ -239,6 +250,7 @@ noaa-climate-mcp-server/
 │   │   ├── fetch-data-includemetadata.test.ts
 │   │   ├── fetch-data-noaa-formats.test.ts
 │   │   ├── format-empty-page.test.ts
+│   │   ├── noaa-climate-dataframe.test.ts
 │   │   ├── noaa-climate-fetch-data-extended.tool.test.ts
 │   │   ├── noaa-climate-fetch-data.tool.test.ts
 │   │   ├── noaa-climate-find-locations-extended.tool.test.ts
@@ -247,6 +259,7 @@ noaa-climate-mcp-server/
 │   │   ├── noaa-climate-find-stations-extended.tool.test.ts
 │   │   ├── noaa-climate-find-stations.tool.test.ts
 │   │   ├── noaa-climate-get-billion-dollar-disasters.tool.test.ts
+│   │   ├── noaa-climate-get-daily-summaries.tool.test.ts
 │   │   ├── noaa-climate-get-normals.tool.test.ts
 │   │   ├── noaa-climate-get-station-extended.tool.test.ts
 │   │   ├── noaa-climate-get-station.tool.test.ts
@@ -285,6 +298,7 @@ noaa-climate-mcp-server/
 ├── server.json
 ├── tsconfig.build.json
 ├── tsconfig.json
+├── tsconfig.scripts.json
 └── vitest.config.ts
 ```
 

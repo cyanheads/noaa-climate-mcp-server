@@ -13,10 +13,22 @@
   "license": "Apache-2.0",
   "keywords": ["mcp", "mcp-server", "model-context-protocol", "noaa", "climate", "weather", "cdo"],
   "userConfig": {
+    "CANVAS_PROVIDER_TYPE": {
+      "type": "string",
+      "title": "Daily Summaries SQL Provider",
+      "description": "Set duckdb to stage multi-page daily summaries for SQL on this server. Use none for paging only.",
+      "default": "none"
+    },
+    "NOAA_ENABLE_DATAFRAME_DROP": {
+      "type": "string",
+      "title": "Allow Canvas Deletion",
+      "description": "Set true to allow deletion of a staged daily series by canvas ID. Requires DuckDB.",
+      "default": "false"
+    },
     "NOAA_CLAMP_LIMITS": {
       "type": "string",
       "title": "Clamp Read Limits",
-      "description": "Clamp positive integer read limits to page ceilings. Accepts true or false; false restores rejection above the ceiling.",
+      "description": "Clamp page limits and accept up to 1000 normals IDs, querying the first 50 distinct IDs. Set false to reject oversized pages and more than 50 input IDs.",
       "default": "true"
     },
     "NOAA_CDO_TOKEN": {
@@ -34,6 +46,8 @@
       "env": {
         "NOAA_CDO_TOKEN": "${user_config.NOAA_CDO_TOKEN}",
         "NOAA_CLAMP_LIMITS": "${user_config.NOAA_CLAMP_LIMITS}",
+        "CANVAS_PROVIDER_TYPE": "${user_config.CANVAS_PROVIDER_TYPE}",
+        "NOAA_ENABLE_DATAFRAME_DROP": "${user_config.NOAA_ENABLE_DATAFRAME_DROP}",
         "MCP_TRANSPORT_TYPE": "stdio"
       }
     }

@@ -20,6 +20,7 @@
 import { createMockContext } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { noaaClimateFetchData } from '@/mcp-server/tools/definitions/noaa-climate-fetch-data.tool.js';
+import { contractFailure } from '../helpers/contract-failure.js';
 
 vi.mock('@/services/cdo/cdo-service.js', () => ({
   getCdoService: vi.fn(),
@@ -74,6 +75,23 @@ const REJECTED: ReadonlyArray<readonly [string, string, string]> = [
 ];
 
 describe('noaaClimateFetchData — CDO date-range boundary', () => {
+  it.each(['ghcnd', 'NORMAL_DLY', 'GSOM'])(
+    'preserves split guidance for %s on both surfaces',
+    async (datasetId) => {
+      const failure = await contractFailure(noaaClimateFetchData, {
+        datasetId,
+        startDate: '2000-01-01',
+        endDate: '2023-12-31',
+      });
+      expect(failure.data.reason).toBe('date_range_exceeded');
+      for (const surface of [failure.data.recovery?.hint, failure.text]) {
+        expect(surface).toContain('split the query');
+        if (datasetId === 'ghcnd') expect(surface).toContain('noaa_climate_get_daily_summaries');
+        if (datasetId !== 'ghcnd')
+          expect(surface).not.toContain('noaa_climate_get_daily_summaries');
+      }
+    },
+  );
   it.each(ACCEPTED)('accepts %s %s..%s', async (datasetId, startDate, endDate) => {
     const ctx = createMockContext({ errors: noaaClimateFetchData.errors });
     const input = noaaClimateFetchData.input.parse({ datasetId, startDate, endDate });

@@ -15,6 +15,12 @@ afterEach(() => {
 /** Load definitions after the process configuration has been selected. */
 async function paginatedDefinitions() {
   return Promise.all([
+    import('@/mcp-server/tools/definitions/noaa-climate-get-daily-summaries.tool.js').then(
+      (m) => m.noaaClimateGetDailySummaries,
+    ),
+    import('@/mcp-server/tools/definitions/noaa-climate-get-normals.tool.js').then(
+      (m) => m.noaaClimateGetNormals,
+    ),
     import('@/mcp-server/tools/definitions/noaa-climate-fetch-data.tool.js').then(
       (m) => m.noaaClimateFetchData,
     ),
@@ -45,8 +51,27 @@ async function paginatedDefinitions() {
   ]);
 }
 
+function oversizedPage(name: string) {
+  const dates = { startDate: '2024-01-01', endDate: '2024-01-02' };
+  const stationId = 'USW00014732';
+  switch (name) {
+    case 'noaa_climate_fetch_data':
+      return { datasetId: 'GHCND', ...dates, limit: 1001 };
+    case 'noaa_climate_get_daily_summaries':
+      return { stationId, ...dates, datatypeId: ['TMAX'], limit: 1001 } as const;
+    case 'noaa_climate_get_normals':
+      return { stationId, granularity: 'monthly', limit: 1001 } as const;
+    case 'noaa_climate_search_storm_events':
+      return { year: 2024, limit: 101 };
+    case 'noaa_climate_get_billion_dollar_disasters':
+      return { limit: 101 };
+    default:
+      return { limit: 1001 };
+  }
+}
+
 describe('NOAA_CLAMP_LIMITS', () => {
-  it('restores schema rejection on both contract surfaces for all nine paginated tools', async () => {
+  it('restores schema rejection on both contract surfaces for all paginated tools', async () => {
     vi.resetModules();
     vi.stubEnv('NOAA_CLAMP_LIMITS', 'false');
     const definitions = await paginatedDefinitions();
@@ -58,12 +83,7 @@ describe('NOAA_CLAMP_LIMITS', () => {
         ? 100
         : 1000;
       expect(z.toJSONSchema(definition.input).properties?.limit).toMatchObject({ maximum });
-      const args =
-        definition.name === 'noaa_climate_fetch_data'
-          ? { datasetId: 'GHCND', startDate: '2024-01-01', endDate: '2024-01-02', limit: 1001 }
-          : definition.name === 'noaa_climate_search_storm_events'
-            ? { year: 2024, limit: maximum + 1 }
-            : { limit: maximum + 1 };
+      const args = oversizedPage(definition.name);
       const result = await runToolContract(definition, args);
       expect(result.isError).toBe(true);
       expect(result.structuredContent).toMatchObject({
@@ -77,7 +97,7 @@ describe('NOAA_CLAMP_LIMITS', () => {
     }
   });
 
-  it('advertises and accepts oversized limits by default for all nine paginated tools', async () => {
+  it('advertises and accepts oversized limits by default for all paginated tools', async () => {
     vi.resetModules();
     vi.stubEnv('NOAA_CLAMP_LIMITS', undefined);
     const definitions = await paginatedDefinitions();
@@ -85,12 +105,7 @@ describe('NOAA_CLAMP_LIMITS', () => {
       expect(z.toJSONSchema(definition.input).properties?.limit).toMatchObject({
         maximum: Number.MAX_SAFE_INTEGER,
       });
-      const args =
-        definition.name === 'noaa_climate_fetch_data'
-          ? { datasetId: 'GHCND', startDate: '2024-01-01', endDate: '2024-01-02', limit: 1001 }
-          : definition.name === 'noaa_climate_search_storm_events'
-            ? { year: 2024, limit: 101 }
-            : { limit: 1001 };
+      const args = oversizedPage(definition.name);
       expect(definition.input.safeParse(args).success).toBe(true);
     }
   });

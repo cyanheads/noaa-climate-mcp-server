@@ -40,7 +40,7 @@
     "noaa_clamp_limits": {
       "type": "string",
       "title": "Clamp Read Limits",
-      "description": "Clamp positive integer read limits to page ceilings. Accepts true or false; false restores rejection above the ceiling.",
+      "description": "Clamp page limits and accept up to 1000 normals IDs, querying the first 50 distinct IDs. Set false to reject oversized pages and more than 50 input IDs.",
       "default": "true"
     },
     "noaa_cdo_token": {

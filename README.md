@@ -1,13 +1,13 @@
 <div align="center">
   <h1>@cyanheads/noaa-climate-mcp-server</h1>
   <p><b>Search NOAA climate stations and datasets, fetch historical weather observations via MCP. STDIO or Streamable HTTP.</b>
-  <div>11 Tools • 2 Data Resources • 1 Skill</div>
+  <div>15 Tools (14 enabled by default) • 2 Data Resources • 1 Skill</div>
   </p>
 </div>
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/Version-0.9.1-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/noaa-climate-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.4.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/noaa-climate-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/noaa-climate-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.0.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4-blueviolet.svg?style=flat-square)](https://bun.sh/)
+[![Version](https://img.shields.io/badge/Version-0.9.1-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/noaa-climate-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.5.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/noaa-climate-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/noaa-climate-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4-blueviolet.svg?style=flat-square)](https://bun.sh/)
 
 </div>
 
@@ -29,7 +29,7 @@
 
 ## Overview
 
-Historical weather and climate records from NOAA: station observations from Climate Data Online, 1991–2020 U.S. Climate Normals, the Storm Events Database, and Billion-Dollar Weather and Climate Disasters. Find stations, pull observations in the units you want, read a station's current normals, and look up storm damage or disaster costs.
+Historical weather and climate records from NOAA: station observations from Climate Data Online and NCEI Daily Summaries, 1991–2020 U.S. Climate Normals, the Storm Events Database, and Billion-Dollar Weather and Climate Disasters. Find stations, pull observations in the units you want, read a station's current normals, and look up storm damage or disaster costs.
 
 ### Tools
 
@@ -43,6 +43,10 @@ Historical weather and climate records from NOAA: station observations from Clim
 | `noaa_climate_find_stations` | Search weather stations by location, bounding box, dataset, and data type |
 | `noaa_climate_get_station` | Fetch full metadata for a single station by ID |
 | `noaa_climate_fetch_data` | Fetch historical observation records for a dataset and date range |
+| `noaa_climate_get_daily_summaries` | Read multi-year daily observations at one station without a CDO token |
+| `noaa_climate_dataframe_describe` | Inspect a staged daily series and its SQL column types |
+| `noaa_climate_dataframe_query` | Run read-only DuckDB SQL across the full series |
+| `noaa_climate_dataframe_drop` | Delete a staged series from this server (opt-in) |
 | `noaa_climate_get_normals` | Read one station's 1991–2020 U.S. Climate Normals — monthly, daily, hourly, or annual/seasonal — with completeness flags |
 | `noaa_climate_search_storm_events` | Search the NCEI Storm Events Database for one year — tornadoes, hail, floods, hurricanes, with damage, casualties, narratives, and the county's CDO location ID |
 | `noaa_climate_get_billion_dollar_disasters` | Query NOAA's retired 1980–2024 Billion-Dollar Weather and Climate Disasters archive — CPI-adjusted costs and deaths per disaster, or per-year totals by disaster class |
@@ -62,13 +66,13 @@ Historical weather and climate records from NOAA: station observations from Clim
 
 Every CDO `stationId` input, including the station resource, trims surrounding whitespace and uppercases the namespace. Copy mixed-case station IDs as listed. For example, the bare alias `US10sher026` works in observation filters even though CDO has no station-detail record for it. Only a payload written entirely in lowercase is uppercased. Bare 11-character GHCN IDs (`USW00024233`) become `GHCND:USW00024233`. Namespaced IDs such as `COOP:454769`, `NEXRAD:KATX`, and unfamiliar nonempty namespace/payload pairs remain accepted; ambiguous bare IDs are rejected. Tools disclose changes in a notice; the resource returns the canonical station ID. Syntax does not establish that a station exists.
 
-`noaa_climate_get_normals` takes a GHCN-Daily ID only, bare or with a `GHCND:` prefix, and sends the bare form: NCEI matches IDs case-sensitively, so an ID written entirely in lowercase is uppercased and a mixed-case legacy ID such as `US10adam002` goes as written. Other namespaces such as `COOP:454769` are rejected rather than returning an empty result.
+`noaa_climate_get_normals` and `noaa_climate_get_daily_summaries` take a GHCN-Daily ID only, bare or with a `GHCND:` prefix, and send the bare form: NCEI matches IDs case-sensitively, so an ID written entirely in lowercase is uppercased and a mixed-case legacy ID such as `US10adam002` goes as written. Other namespaces such as `COOP:454769` are rejected rather than returning an empty result.
 
 ### `noaa_climate_list_datasets` <sub>tool</sub>
 
 - No required inputs; optional data type, location, station, and date-range filters; `limit` 1–1000 (default 25) with `offset`, sortable by `id`, `name`, `mindate`, `maxdate`, or `datacoverage`
 - Returns each dataset's ID, name, and date span — GHCND (daily, 1763–present), GSOM (monthly), GSOY (annual), NORMAL_DLY/MLY/ANN/HLY (the superseded 1981–2010 normals; `noaa_climate_get_normals` serves 1991–2020)
-- Date filters use inclusive coverage overlap: `maxdate >= startDate` and `mindate <= endDate` for each supplied bound. The complete catalog matching the other filters is retrieved before filtering and pagination; totals describe that filtered view.
+- Date filters check timestamp order first, then compare inclusive UTC calendar days. A start at noon on a dataset’s final day still matches. Counts and pages reflect overlap across the complete catalog matching the other filters.
 
 ---
 
@@ -97,7 +101,7 @@ Every CDO `stationId` input, including the station resource, trims surrounding w
 
 - `locationCategoryId` scopes the search (e.g. `ST` returns all 51 states); optional `datasetId`, `datacategoryId`, and date-range filters; `limit` 1–1000 (default 25) with `offset`
 - Returns the location IDs `noaa_climate_find_stations` and `noaa_climate_fetch_data` take — `FIPS:37`, `CITY:US530018`, `ZIP:98101`
-- `nameContains` adds a case-insensitive name match within one category of at most 4,000 locations (every category but `ZIP`); it fails as `name_filter_requires_category` without a category and `name_filter_category_too_large` past the cap
+- `nameContains` adds a substring match ignoring case, accents, curly versus straight quotes, common dash variants and repeated whitespace. Leading and trailing spaces matter. Search within one category of at most 4,000 locations (every category but `ZIP`); it fails as `name_filter_requires_category` without a category and `name_filter_category_too_large` past the cap.
 
 ---
 
@@ -119,6 +123,7 @@ Every CDO `stationId` input, including the station resource, trims surrounding w
 ### `noaa_climate_fetch_data` <sub>tool</sub>
 
 - Requires `datasetId`, `startDate`, `endDate`; optional `stationId`, `locationId`, `datatypeId` arrays. The span cap is 1 year for GHCND, PRECIP_15, PRECIP_HLY, NORMAL_DLY, NORMAL_HLY, NEXRAD2, NEXRAD3 and 10 years for GSOM, GSOY, NORMAL_MLY, NORMAL_ANN; any `NORMAL_*` dataset takes `startDate=2010-01-01` / `endDate=2010-12-31`. The `NORMAL_*` datasets are the superseded 1981–2010 normals; read 1991–2020 with `noaa_climate_get_normals`, and a notice on `NORMAL_*` pages says so.
+- For multiple years at one GHCND station, use `noaa_climate_get_daily_summaries` when it covers the measurements you need.
 - Returns flat observation records plus an `effectiveQuery` echo; `date_range_exceeded` names the latest `maxEndDate` CDO will accept. The encoded query ceiling is 4000 characters; longer queries fail as `validation_error` before any request. Reduce `stationId`, `locationId`, and `datatypeId` filters and make separate calls. Filters are never discarded or automatically split.
 - Request `units: "metric"` or `"standard"`. Omission preserves NOAA's raw values and adds dataset-specific guidance, including on empty pages. Examples: GHCND `TMAX`/`TMIN` use tenths °C, `PRCP` tenths mm, and `SNOW`/`SNWD` whole mm; GSOM/GSOY temperature and precipitation use °C/mm; NORMAL_* temperature normals use tenths °F, degree days whole °F-days, and precipitation normals hundredths inches; PRECIP_HLY `HPCP` and PRECIP_15 `QPCP` use hundredths inches. Units and scale depend on datatype; these examples do not describe wind, direction, counts, percentages, or every snow datatype. See [NOAA's dataset documentation](https://www.ncei.noaa.gov/pub/data/cdo/documentation/).
 - Under `units=metric`, CDO converts some `NORMAL_*` degree days, diurnal temperature ranges, and standard deviations as if they were temperatures, so the numbers are wrong: `-HTDD-NORMAL`, `-CLDD-NORMAL`, `-GRDD-TB4886`, `-GRDD-TB5086`, and `-DUTR-NORMAL` on NORMAL_MLY and NORMAL_ANN; `-STDDEV` on NORMAL_MLY; `-DUTR-NORMAL` and `-STDDEV` on NORMAL_DLY. Values are kept as CDO returned them and a notice names the affected datatypes. To recover them, omit `units` and convert the raw values: degree days are whole °F-days (×5/9 for °C-days), and ranges and standard deviations are tenths °F (×1/18 for °C). `units=standard` is no substitute, since it leaves the seasonal ranges unscaled.
@@ -129,9 +134,42 @@ Every CDO `stationId` input, including the station resource, trims surrounding w
 
 ---
 
+### `noaa_climate_get_daily_summaries` <sub>tool</sub>
+
+Read one station’s GHCN-Daily record from the [NCEI Access Data Service](https://www.ncei.noaa.gov/support/access-data-service-api-user-documentation) without a token. For example, this request covers 24 years in Phoenix.
+
+```json
+{"stationId":"USW00023183","startDate":"2000-01-01","endDate":"2023-12-31","datatypeId":["TMAX"],"units":"standard"}
+```
+
+- Both dates are inclusive (`YYYY-MM-DD`). Request one or more of `TMAX`, `TMIN`, `PRCP`, `SNOW`, `SNWD` and `AWND`. Set `units` to `metric` or `standard`, or omit it for native scales. Read `unitLabels` before comparing values.
+- `results` contains one row per returned date, oldest first. Missing measurements are absent. Each reported measurement retains its value and available raw attributes and decoded flags. A nonblank quality flag marks a failed check. The notice counts failures on the current page.
+- `limit` counts dates (default 25, maximum 1000). Start at `offset` 0 and use `nextOffset` while `hasMore` is true. `totalCount` covers the full series. With DuckDB enabled, a series longer than the applied limit also returns a private `canvas_id` and `table` for all dates.
+
+---
+
+### `noaa_climate_dataframe_describe` <sub>tool</sub>
+
+Pass the daily result’s `canvas_id` to inspect the table name, row count, columns and types. The ID grants access on the server process that issued it. If it expires or the process restarts, request the daily series again.
+
+---
+
+### `noaa_climate_dataframe_query` <sub>tool</sub>
+
+Send the same `canvas_id` with read-only `sql`, for example `SELECT count(*) AS dates, count(TMAX) AS observations FROM daily_summaries`. Missing values are SQL nulls. Check the raw `TMAX_ATTRIBUTES` quality slot before aggregating temperatures. If the result is truncated, aggregate or page the SQL query with a stable `ORDER BY`, `LIMIT` and `OFFSET`.
+
+---
+
+### `noaa_climate_dataframe_drop` <sub>tool</sub>
+
+When enabled, this removes the entire local canvas for a `canvas_id`. Every holder loses access. Upstream NOAA records remain unchanged.
+
+---
+
 ### `noaa_climate_get_normals` <sub>tool</sub>
 
-- No token required; reads NCEI's Access Data Service, not CDO. Takes one GHCN-Daily `stationId` per call (`USW00024233`), a `granularity` (`monthly`, `daily`, `hourly`, or `annualseasonal`), optional `datatypeId` (1–50 IDs held to the granularity's prefix), `month` (1–12), `limit` 1–1000 (default 100), and `offset`
+- No token required; reads NCEI's Access Data Service, not CDO. Takes one GHCN-Daily `stationId` per call (`USW00024233`), a `granularity` (`monthly`, `daily`, `hourly`, or `annualseasonal`), optional `datatypeId` (1–1000 IDs held to the granularity's prefix), `month` (1–12), `limit` 1–1000 (default 100), and `offset`
+- The tool validates every entry, trims and uppercases IDs, then queries the first 50 distinct IDs in order. If `omittedDatatypeIds` is present, send those IDs as `datatypeId` in batches of up to 50, starting each at offset 0. Paging and `effectiveQuery` cover only the queried IDs. The response lists omissions even on empty pages.
 - Returns NOAA's current 1991–2020 U.S. Climate Normals as flat records, one datatype on one row, with an `effectiveQuery` echo. `date` is NCEI's row key with no year (`"01"`, `"01-31"`, `"01-01T00:00:00"` in local standard time) and is absent for `annualseasonal`. Defaults: monthly and annual/seasonal read average, maximum, and minimum temperature, precipitation, and snowfall (`MLY-TAVG-NORMAL`, `ANN-PRCP-NORMAL`, and so on); daily reads `DLY-TAVG-NORMAL`, `DLY-TMAX-NORMAL`, `DLY-TMIN-NORMAL`; hourly reads `HLY-TEMP-NORMAL` and `HLY-DEWP-NORMAL`. NCEI's documentation for each product lists the other datatypes: degree days, standard deviations, percentiles, frost dates.
 - `hourly` requires `month`, since a full year is 8,760 rows per datatype; `annualseasonal` rejects it, and its seasons are the `DJF-`, `MAM-`, `JJA-`, and `SON-` datatype prefixes. `daily` with a `month` narrows to that month and February includes `02-29`.
 - Values stay in NCEI's native units and are never converted: the tool does not send `units`, because the service's conversion is wrong for some datatypes. `unit` is labeled for temperature and dew point (`°F`), precipitation and snowfall (`in`), base-65 heating and cooling degree days (`°F-days` on the monthly, daily, seasonal, and annual `-HTDD-NORMAL` and `-CLDD-NORMAL`), and hourly sea-level pressure (`hPa` on `HLY-PRES-NORMAL`, `HLY-PRES-10PCTL`, and `HLY-PRES-90PCTL`; NCEI's documentation says inches of mercury, but the values are hPa); any other datatype has none, degree days at other bases included, and a notice links NCEI's documentation.
@@ -144,6 +182,7 @@ Every CDO `stationId` input, including the station resource, trims surrounding w
 ### `noaa_climate_search_storm_events` <sub>tool</sub>
 
 - No token required; `year` selects one export (1950 through the current partial year); filter by `episodeId` (exact digit string from a returned event; whitespace is trimmed, blank means unset, leading zeros remain significant), `state` (the full NCEI name, e.g. `"FLORIDA"`), `countyFips` (five digits, optionally behind `FIPS:`, e.g. `"53043"`), `eventType`, `minTorFScale`, `month`, `startDate`/`endDate`, and `minDamageInUsd`; page ceiling 100 (default 10) with `offset`
+- `state` and `eventType` match whole labels after normalizing case, accents, curly quotes, common dash variants and whitespace. Results preserve NOAA’s spelling.
 - Events carry `stateFips` and `czFips` (NCEI's codes, zero-padded to two and three digits), `wfo` (the NWS forecast office), `beginLocation` (the place NWS measures the start from, not the start point), and `endLatitude`/`endLongitude` (a tornado's track end), each omitted when NCEI left the cell blank. `cdoLocationId` (`FIPS:53043` for Lincoln County, WA) is the `locationId` that `noaa_climate_find_stations` and `noaa_climate_fetch_data` take. It appears only on county rows (`countyOrZoneType` `C`) in DC and every state but Alaska, whose county rows carry NWS zone numbers; zone and marine rows and the territories (NCEI writes them as `96`–`99`) have none.
 - `minTorFScale` accepts grades 0–5. It selects Tornado rows with a reported F or EF rating at least that high. An unknown rating is excluded even at 0. The response preserves the original scale.
 - `countyFips` selects exactly the events whose `cdoLocationId` it names, ANDed with the other filters and applied before damage accounting, totals, and paging. A county whose events were filed under forecast zones returns nothing, and the zero-match notice says so. CDO's county catalog can lag Census changes: the export writes Oglala Lakota County, SD as 46102 while CDO still lists it under its former name, Shannon County (46113), so when CDO returns no stations for a `cdoLocationId`, search stations by `extent` around the event coordinates.
@@ -157,8 +196,9 @@ Every CDO `stationId` input, including the station resource, trims surrounding w
 ### `noaa_climate_get_billion_dollar_disasters` <sub>tool</sub>
 
 - Individual disasters by default, or `summary=true` for per-year counts and costs by disaster class; filter by `startYear`/`endYear`, `disasterType` (one of seven NCEI classes), `minCostInUsd`, and `state` (two-letter postal code); `limit` 1–100 (default 50) with `offset`
+- Use a two-letter postal code such as `CA`. A missing state file returns `unknown_state`. A missing national file (including explicit `US`) or an HTML outage page returns `service_unavailable`.
 - Every cost is whole US dollars whatever unit the export declares (echoed as `declaredCostUnit`); a `state` scope reports national costs (`costBasis: "national"`) and binned per-year `costRangeInUsd`
-- NOAA retired the product after 2024; the 1980–2024 archive remains available with no later years added. `coveredYears` reports the span actually present in the selected export. Every successful response carries this archive notice alongside any clamp or paging guidance.
+- NOAA retired the product after 2024; the 1980–2024 archive remains available with no later years added. `coveredYears` reports the span actually present in the selected export. DC’s event file has a valid header and no rows, so it returns zero events without `coveredYears`. Its annual summaries remain available. Every successful response carries this archive notice alongside any clamp or paging guidance.
 - CPI-adjusted costs preserve the archived export’s adjustment; the server does not rebase them to current prices or infer a CPI base year.
 
 ---
@@ -181,7 +221,7 @@ Built on [`@cyanheads/mcp-ts-core`](https://github.com/cyanheads/mcp-ts-core): s
 
 NOAA-specific:
 
-- Full CDO API v2 coverage — datasets, data categories, data types, locations, stations, and observations — plus three separate NCEI sources requiring no token: 1991–2020 climate normals (Access Data Service), and two bulk-CSV corpora, severe-weather events (Storm Events Database) and billion-dollar disaster costs
+- Full CDO API v2 coverage — datasets, data categories, data types, locations, stations, and observations — plus three separate NCEI sources requiring no token: daily observations and 1991–2020 climate normals (Access Data Service), and two bulk-CSV corpora, severe-weather events (Storm Events Database) and billion-dollar disaster costs
 - Client-side date-range validation enforced per dataset before hitting the API, reporting the exact upstream limit back to the caller
 - Discovery date intervals reject `startDate > endDate` before any request, with `validation_error` and a hint to swap the values. Equal and single-ended dates remain valid; compact `YYYYMMDD`, unpadded dashed dates, and supported second-precision datetime forms are normalized for comparison.
 - Unit conversion via CDO's `units` parameter, with datatype-qualified guidance when raw values are requested
@@ -191,7 +231,7 @@ NOAA-specific:
 Agent-friendly output:
 
 - Paginated results across every list and search tool — zero-based `offset` in inputs and returned metadata. Locally filtered dataset and location views synthesize metadata from the filtered results; other CDO pages preserve absent upstream metadata. Coordinates and coverage retain upstream precision; coverage text uses raw fractions labeled 0–1.
-- Positive integer read limits are clamped to the page ceiling: 1000 for CDO and climate normals, 100 for Storm Events and Billion-Dollar Disasters. A notice names the requested and applied limits alongside any empty-page or exhaustion guidance; use the applied limit to advance `offset`. Each clamp is logged and counted as `noaa.pagination.limit_clamped`.
+- Positive integer read limits are clamped to the page ceiling: 1000 for CDO, daily summaries and climate normals, 100 for Storm Events and Billion-Dollar Disasters. A notice names the requested and applied limits alongside any empty-page or exhaustion guidance; use the applied limit to advance `offset`. Each clamp is logged and counted as `noaa.pagination.limit_clamped`. Normals datatype clamps are counted separately as `noaa.normals.datatypes_clamped`.
 - Station, location, and dataset IDs flow naturally between tools — find a location, find stations in it, fetch data from those stations
 - Structured error contracts with typed `reason` codes and recovery hints — agents branch on data, not string parsing
 - Damage and cost fields are honest about upstream gaps — an unreported NCEI figure is omitted rather than reported as a confirmed zero
@@ -224,7 +264,7 @@ For other clients, add this to the MCP config file:
 }
 ```
 
-Get a free [NOAA CDO API token](https://www.ncdc.noaa.gov/cdo-web/token) for CDO requests; climate normals, Storm Events, and Billion-Dollar Disasters need no token. For Docker or a source build, see [Running the server](#running-the-server).
+Get a free [NOAA CDO API token](https://www.ncdc.noaa.gov/cdo-web/token) for CDO requests; daily summaries, climate normals, Storm Events, and Billion-Dollar Disasters need no token. For Docker or a source build, see [Running the server](#running-the-server).
 
 ## Configuration
 
@@ -232,8 +272,10 @@ Server-specific configuration uses Zod schemas in `src/config/server-config.ts`.
 
 | Variable | Description | Default |
 |:---|:---|:---|
-| `NOAA_CDO_TOKEN` | **Required for CDO.** Obtain free at [ncdc.noaa.gov/cdo-web/token](https://www.ncdc.noaa.gov/cdo-web/token); climate normals, Storm Events, and Billion-Dollar Disasters need no token | — |
-| `NOAA_CLAMP_LIMITS` | `true` clamps positive integer read limits to the page ceiling; `false` restores schema rejection above it. Only the exact strings `true` and `false` are accepted; other nonempty values fail startup. Restart after changing this setting. | `true` |
+| `NOAA_CDO_TOKEN` | **Required for CDO.** Obtain free at [ncdc.noaa.gov/cdo-web/token](https://www.ncdc.noaa.gov/cdo-web/token); daily summaries, climate normals, Storm Events, and Billion-Dollar Disasters need no token | — |
+| `NOAA_CLAMP_LIMITS` | `true` clamps oversized pages and accepts up to 1000 normals IDs. `false` rejects oversized pages and more than 50 raw normals IDs. Only the exact strings `true` and `false` are accepted. Other nonempty values fail startup. Restart after changing this setting. | `true` |
+| `CANVAS_PROVIDER_TYPE` | Set `duckdb` for SQL over multi-page daily series on npm, Docker or source installs. The portable MCPB omits native bindings and uses paging. | `none` |
+| `NOAA_ENABLE_DATAFRAME_DROP` | Set `true` to register canvas deletion. Requires DuckDB to delete a series. | `false` |
 | `MCP_TRANSPORT_TYPE` | Transport: `stdio` or `http` | `stdio` |
 | `MCP_HTTP_PORT` | HTTP server port | `3010` |
 | `MCP_HTTP_ENDPOINT_PATH` | HTTP endpoint path where the MCP server is mounted | `/mcp` |
@@ -261,7 +303,7 @@ When enabled, the server sends tool-call counts, failure types, latency, server 
 ### Prerequisites
 
 - [Bun v1.4.4](https://bun.sh/) or higher (or Node.js ≥24.0.0).
-- A free [NOAA CDO API token](https://www.ncdc.noaa.gov/cdo-web/token) for CDO requests; climate normals, Storm Events, and Billion-Dollar Disasters need no token.
+- A free [NOAA CDO API token](https://www.ncdc.noaa.gov/cdo-web/token) for CDO requests; daily summaries, climate normals, Storm Events, and Billion-Dollar Disasters need no token.
 
 ### Source installation
 
@@ -307,9 +349,11 @@ The Dockerfile defaults to HTTP transport, stateless session mode, and logs to `
 
 | Directory | Purpose |
 |:---|:---|
-| `src/mcp-server/tools` | Tool definitions (`*.tool.ts`). Eleven tools across datasets, locations, stations, observations, climate normals, storm events, and disaster costs. |
+| `src/mcp-server/tools` | Tool definitions (`*.tool.ts`). Fifteen tools across datasets, locations, stations, observations, SQL, climate normals, storm events, and disaster costs. |
 | `src/mcp-server/resources` | Resource definitions. Datasets catalog and station metadata resources. |
 | `src/services/cdo` | CDO HTTP client with retry, backoff, camelCase→lowercase parameter translation, and recovery of CDO's own rejection message. |
+| `src/services/access-data.ts` | Shared NCEI transport, retry deadline and response validation. |
+| `src/services/daily-summaries.ts` | Single-station daily observations, attributes and unit labels. |
 | `src/services/normals` | NCEI Access Data Service client for 1991–2020 climate normals — per-granularity datasets, padded-string parsing, native-unit labels. |
 | `src/services/csv` | Incremental RFC 4180 CSV reader shared by the two NCEI bulk-CSV corpora. |
 | `src/services/storm-events` | NCEI Storm Events bulk-CSV client — filename discovery, streamed decompression, damage parsing. |

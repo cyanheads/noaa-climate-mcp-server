@@ -22,8 +22,24 @@
       "version": "0.9.1",
       "environmentVariables": [
         {
+          "name": "CANVAS_PROVIDER_TYPE",
+          "description": "Set duckdb to stage multi-page daily summaries for SQL on this server. Use none for paging only.",
+          "format": "string",
+          "isRequired": false,
+          "default": "none",
+          "choices": ["none", "duckdb"]
+        },
+        {
+          "name": "NOAA_ENABLE_DATAFRAME_DROP",
+          "description": "Set true to allow deletion of a staged daily series by canvas ID. Requires DuckDB.",
+          "format": "string",
+          "isRequired": false,
+          "default": "false",
+          "choices": ["true", "false"]
+        },
+        {
           "name": "NOAA_CLAMP_LIMITS",
-          "description": "Clamp positive integer read limits to page ceilings. Accepts true or false; false restores rejection above the ceiling.",
+          "description": "Clamp page limits and accept up to 1000 normals IDs, querying the first 50 distinct IDs. Set false to reject oversized pages and more than 50 input IDs.",
           "format": "string",
           "isRequired": false,
           "default": "true",
@@ -55,8 +71,24 @@
       "version": "0.9.1",
       "environmentVariables": [
         {
+          "name": "CANVAS_PROVIDER_TYPE",
+          "description": "Set duckdb to stage multi-page daily summaries for SQL on this server. Use none for paging only.",
+          "format": "string",
+          "isRequired": false,
+          "default": "none",
+          "choices": ["none", "duckdb"]
+        },
+        {
+          "name": "NOAA_ENABLE_DATAFRAME_DROP",
+          "description": "Set true to allow deletion of a staged daily series by canvas ID. Requires DuckDB.",
+          "format": "string",
+          "isRequired": false,
+          "default": "false",
+          "choices": ["true", "false"]
+        },
+        {
           "name": "NOAA_CLAMP_LIMITS",
-          "description": "Clamp positive integer read limits to page ceilings. Accepts true or false; false restores rejection above the ceiling.",
+          "description": "Clamp page limits and accept up to 1000 normals IDs, querying the first 50 distinct IDs. Set false to reject oversized pages and more than 50 input IDs.",
           "format": "string",
           "isRequired": false,
           "default": "true",

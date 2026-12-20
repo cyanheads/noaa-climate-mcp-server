@@ -6,10 +6,14 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import { noaaClimateDataframeDescribe } from '@/mcp-server/tools/definitions/noaa-climate-dataframe-describe.tool.js';
+import { noaaClimateDataframeDrop } from '@/mcp-server/tools/definitions/noaa-climate-dataframe-drop.tool.js';
+import { noaaClimateDataframeQuery } from '@/mcp-server/tools/definitions/noaa-climate-dataframe-query.tool.js';
 import { noaaClimateFetchData } from '@/mcp-server/tools/definitions/noaa-climate-fetch-data.tool.js';
 import { noaaClimateFindLocations } from '@/mcp-server/tools/definitions/noaa-climate-find-locations.tool.js';
 import { noaaClimateFindStations } from '@/mcp-server/tools/definitions/noaa-climate-find-stations.tool.js';
 import { noaaClimateGetBillionDollarDisasters } from '@/mcp-server/tools/definitions/noaa-climate-get-billion-dollar-disasters.tool.js';
+import { noaaClimateGetDailySummaries } from '@/mcp-server/tools/definitions/noaa-climate-get-daily-summaries.tool.js';
 import { noaaClimateGetNormals } from '@/mcp-server/tools/definitions/noaa-climate-get-normals.tool.js';
 import { noaaClimateGetStation } from '@/mcp-server/tools/definitions/noaa-climate-get-station.tool.js';
 import { noaaClimateListDataCategories } from '@/mcp-server/tools/definitions/noaa-climate-list-data-categories.tool.js';
@@ -27,6 +31,10 @@ const tools = [
   noaaClimateFindStations,
   noaaClimateGetStation,
   noaaClimateFetchData,
+  noaaClimateGetDailySummaries,
+  noaaClimateDataframeQuery,
+  noaaClimateDataframeDescribe,
+  noaaClimateDataframeDrop,
   noaaClimateSearchStormEvents,
   noaaClimateGetBillionDollarDisasters,
   noaaClimateGetNormals,
@@ -37,6 +45,10 @@ describe('tool naming', () => {
     expect(tools.map((t) => t.name).sort()).toEqual(
       [
         'noaa_climate_fetch_data',
+        'noaa_climate_get_daily_summaries',
+        'noaa_climate_dataframe_query',
+        'noaa_climate_dataframe_describe',
+        'noaa_climate_dataframe_drop',
         'noaa_climate_find_locations',
         'noaa_climate_find_stations',
         'noaa_climate_get_normals',
