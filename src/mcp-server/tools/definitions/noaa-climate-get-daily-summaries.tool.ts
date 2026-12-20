@@ -50,11 +50,19 @@ const day = z.object({
 
 const MAX_LIMIT = 1000;
 
+function isCancellation(error: unknown, signal: AbortSignal): boolean {
+  if (signal.aborted) return true;
+  if (error instanceof McpError && error.code === JsonRpcErrorCode.RequestCancelled) return true;
+  return (
+    typeof error === 'object' && error !== null && 'name' in error && error.name === 'AbortError'
+  );
+}
+
 /** Keyless, inclusive daily observations, one date per row. */
 export const noaaClimateGetDailySummaries = tool('noaa_climate_get_daily_summaries', {
   title: 'Get NOAA Daily Summaries',
   description:
-    'Read multi-year GHCN-Daily observations at one station without a token. Request TMAX, TMIN, PRCP, SNOW, SNWD or AWND. Dates ascend and absent measurements are omitted. Check flags.quality before aggregating. When DuckDB is enabled and totalCount exceeds limit, pass the returned canvas_id to noaa_climate_dataframe_query or noaa_climate_dataframe_describe for the full series.',
+    'Read multi-year GHCN-Daily observations at one station without a token. Request TMAX, TMIN, PRCP, SNOW, SNWD or AWND. Dates ascend and absent measurements are omitted. Check flags.quality before aggregating. When DuckDB is enabled, offset is 0, and totalCount exceeds limit, the full series stages under canvas_id for noaa_climate_dataframe_query or noaa_climate_dataframe_describe; if staging is unavailable, the page still returns with a notice to continue paging with nextOffset.',
   annotations: { readOnlyHint: true, openWorldHint: true },
   input: z.object({
     stationId: ghcnStationIdFilter('One station from noaa_climate_find_stations.'),
@@ -96,16 +104,21 @@ export const noaaClimateGetDailySummaries = tool('noaa_climate_get_daily_summari
     hasMore: z.boolean().describe('True if more dates follow this page.'),
     nextOffset: z.number().optional().describe('Offset for the next page when available.'),
     canvas_id: CanvasIdSchema.optional().describe(
-      'Private bearer token for the full series on this server.',
+      'Private bearer token for the full series on this server, minted only at offset 0 when DuckDB is enabled and totalCount exceeds limit.',
     ),
     table: z
       .string()
       .optional()
-      .describe('SQL table containing every date, including those outside this page.'),
+      .describe(
+        'SQL table containing every date, including those outside this page; present with canvas_id.',
+      ),
   }),
   enrichment: {
     totalCount: z.number().describe('Dates in the complete series.'),
-    notice: z.string().optional().describe('Normalization, quality and paging guidance.'),
+    notice: z
+      .string()
+      .optional()
+      .describe('Normalization, quality, staging fallback, and paging guidance.'),
     exhausted: z.boolean().optional().describe('Offset beyond the last date of a nonempty series.'),
   },
   errors: [
@@ -196,7 +209,8 @@ export const noaaClimateGetDailySummaries = tool('noaa_climate_get_daily_summari
       notices.push(
         `${failures} observation(s) on this page failed a GHCND quality check. Values are retained. Inspect flags.quality before aggregation.`,
       );
-    const hasMore = offset + results.length < records.length;
+    const nextOffset = offset + results.length;
+    const hasMore = nextOffset < records.length;
     if (!records.length)
       notices.push(
         'No daily summaries returned. Check the case-sensitive station ID, dates and datatype coverage with noaa_climate_find_stations.',
@@ -205,7 +219,6 @@ export const noaaClimateGetDailySummaries = tool('noaa_climate_get_daily_summari
       ctx.enrich({ exhausted: true });
       notices.push(`Offset ${offset} is past the last date. Reset offset to 0.`);
     }
-    if (notices.length) ctx.enrich.notice(notices.join(' '));
     const page = {
       stationId,
       units,
@@ -214,36 +227,63 @@ export const noaaClimateGetDailySummaries = tool('noaa_climate_get_daily_summari
       offset,
       limit,
       hasMore,
-      ...(hasMore && { nextOffset: offset + results.length }),
+      ...(hasMore && { nextOffset }),
     };
+    let stagedHandle: { canvas_id: string; table: string } | undefined;
     const canvas = getCanvas();
-    if (!canvas || records.length <= limit) return page;
-    const schema: ColumnSchema[] = [
-      { name: 'stationId', type: 'VARCHAR' },
-      { name: 'date', type: 'DATE' },
-    ];
-    for (const code of datatypeId)
-      schema.push({ name: code, type: 'DOUBLE' }, { name: `${code}_ATTRIBUTES`, type: 'VARCHAR' });
-    const instance = await canvas.acquire(undefined, ctx);
-    try {
-      // The page is date-based. Force spill on the first row regardless of its JSON size.
-      const staged = await spillover({
-        canvas: instance,
-        source: records,
-        schema,
-        tableName: 'daily_summaries',
-        previewChars: 1,
-        signal: ctx.signal,
-      });
-      if (!staged.spilled)
-        throw internalError(
-          'Failed to stage the full daily series. Retry with a smaller date range.',
+    if (canvas && offset === 0 && records.length > limit) {
+      const schema: ColumnSchema[] = [
+        { name: 'stationId', type: 'VARCHAR' },
+        { name: 'date', type: 'DATE' },
+      ];
+      for (const code of datatypeId)
+        schema.push(
+          { name: code, type: 'DOUBLE' },
+          { name: `${code}_ATTRIBUTES`, type: 'VARCHAR' },
         );
-      return { ...page, canvas_id: instance.canvasId, table: staged.handle.tableName };
-    } catch (error) {
-      await canvas.drop(instance.canvasId, ctx);
-      throw error;
+      let instance: Awaited<ReturnType<typeof canvas.acquire>> | undefined;
+      try {
+        instance = await canvas.acquire(undefined, ctx, { signal: ctx.signal });
+        // The page is date-based. Force spill on the first row regardless of its JSON size.
+        const staged = await spillover({
+          canvas: instance,
+          source: records,
+          schema,
+          tableName: 'daily_summaries',
+          previewChars: 1,
+          signal: ctx.signal,
+        });
+        if (!staged.spilled)
+          throw internalError(
+            'Failed to stage the full daily series. Retry with a smaller date range.',
+          );
+        stagedHandle = { canvas_id: instance.canvasId, table: staged.handle.tableName };
+      } catch (error) {
+        if (instance) {
+          try {
+            await canvas.drop(instance.canvasId, ctx);
+          } catch (dropError) {
+            ctx.log.warning('Failed to drop daily summaries canvas after staging error.', {
+              canvasId: instance.canvasId,
+              error: dropError instanceof Error ? dropError.message : String(dropError),
+            });
+          }
+        }
+        if (isCancellation(error, ctx.signal)) throw error;
+        const reason = error instanceof McpError ? error.data?.reason : undefined;
+        ctx.log.warning('Skipped daily summaries canvas staging; returning paged results.', {
+          ...(typeof reason === 'string' && { reason }),
+          error: error instanceof Error ? error.message : String(error),
+        });
+        notices.push(
+          reason === 'canvas_capacity_exhausted'
+            ? `Could not stage the full series for SQL because the active canvas cap is full. Returning this page only; continue paging with offset ${nextOffset}.`
+            : `Could not stage the full series for SQL. Returning this page only; continue paging with offset ${nextOffset}.`,
+        );
+      }
     }
+    if (notices.length) ctx.enrich.notice(notices.join(' '));
+    return stagedHandle ? { ...page, ...stagedHandle } : page;
   },
   format: formatDataframe,
 });

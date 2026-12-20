@@ -4,7 +4,7 @@ description: Use noaa_climate_* tools for historical climate comparisons, covera
 license: Apache-2.0
 metadata:
   author: "cyanheads"
-  version: "1.0"
+  version: "1.1"
 ---
 
 ## Scope
@@ -33,7 +33,7 @@ For a historical comparison, choose monthly or annual summaries when they answer
 
 For a multi-year temperature, precipitation, snow or wind series at one station, use `noaa_climate_get_daily_summaries`. Use CDO for other elements or comparisons across multiple stations. Count dates and usable measurements separately. A date can have precipitation without a temperature. A zero with measurement flag `T` is a trace.
 
-When a daily response returns `canvas_id`, keep it private. Use `noaa_climate_dataframe_describe` to confirm the staged columns. Query the full table with `noaa_climate_dataframe_query` and count non-null observations alongside any aggregate. In a column such as `TMAX_ATTRIBUTES`, the second comma-separated field is the quality flag. Missing attributes leave quality unknown. Without a canvas, follow `nextOffset` until the series ends.
+With DuckDB enabled, `noaa_climate_get_daily_summaries` stages the full series only at `offset` 0 when `totalCount` exceeds `limit`; follow-up pages omit `canvas_id`, and if staging is unavailable or the active canvas cap is full, the page returns with a notice to continue paging. When a daily response returns `canvas_id`, keep it private. Use `noaa_climate_dataframe_describe` to confirm the staged columns. Query the full table with `noaa_climate_dataframe_query` and count non-null observations alongside any aggregate. In a column such as `TMAX_ATTRIBUTES`, the second comma-separated field is the quality flag. Missing attributes leave quality unknown. Without a canvas, follow `nextOffset` until the series ends.
 
 To investigate weather around a storm, use the event's valid local calendar dates to scope a CDO search. Check whether its geography is a county or a forecast zone. A county event carries `cdoLocationId`, the location ID that `noaa_climate_find_stations` takes; use it before searching by name, and do not treat a forecast-zone name as a county. When it is absent (zone and marine rows, Alaska, the territories) or CDO returns no stations for it, search stations with `extent` around the event's coordinates instead. CDO's county catalog can disagree with the export: CDO still lists Oglala Lakota County, SD under its former name, Shannon County (46113), while the export writes 46102. If dates or geography cannot be resolved, state that limitation rather than inventing a join. Nearby station observations provide context, not proof of conditions at every point along an event's path.
 

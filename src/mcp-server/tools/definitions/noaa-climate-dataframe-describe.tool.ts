@@ -42,7 +42,7 @@ export const noaaClimateDataframeDescribe = tool('noaa_climate_dataframe_describ
   async handler(input, ctx) {
     const canvas = getCanvas();
     if (!canvas) throw ctx.fail('canvas_disabled', 'DataCanvas is disabled on this server.');
-    const instance = await canvas.acquire(input.canvas_id, ctx);
+    const instance = await canvas.acquire(input.canvas_id, ctx, { signal: ctx.signal });
     return { tables: await instance.describe({ signal: ctx.signal }) };
   },
   format: formatDataframe,
