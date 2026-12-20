@@ -109,6 +109,9 @@ const gzipResponse = (csv: string): Response =>
     headers: { 'Content-Type': 'application/gzip' },
   });
 
+const listingHtml = (...files: string[]): string =>
+  `<html><body><pre>${files.map((f) => `<a href="${f}">${f}</a>`).join('\n')}</pre></body></html>`;
+
 const listingResponse = (html = LISTING_HTML): Response =>
   new Response(html, { status: 200, headers: { 'Content-Type': 'text/html' } });
 
@@ -1139,6 +1142,245 @@ describe('StormEventsService — caching', () => {
 
     expect(vi.mocked(fetch).mock.calls.length).toBe(beforeRefetch);
   });
+
+  it('reuses cached year bytes across a refreshed listing when the resolved filename is unchanged', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-08-18T00:00:00Z'));
+    const service = new StormEventsService(BASE);
+
+    await expect(service.resolveDetailsFile(2024, createMockContext())).resolves.toBe(
+      'StormEvents_details-ftp_v1.0_d2024_c20260728.csv.gz',
+    );
+    expect(vi.mocked(fetch).mock.calls).toHaveLength(1);
+
+    vi.setSystemTime(new Date('2026-08-18T05:00:00Z'));
+    const first = await service.search({ ...baseQuery, year: 2024 }, createMockContext());
+    expect(first.totalCount).toBe(ROWS.length);
+    expect(vi.mocked(fetch).mock.calls).toHaveLength(2);
+
+    // Hour 6 expires only the listing; the year bytes are one hour old and still match.
+    vi.setSystemTime(new Date('2026-08-18T06:00:00Z'));
+    const second = await service.search({ ...baseQuery, year: 2024 }, createMockContext());
+    expect(second.sourceFile).toBe('StormEvents_details-ftp_v1.0_d2024_c20260728.csv.gz');
+    expect(second.totalCount).toBe(ROWS.length);
+    expect(vi.mocked(fetch).mock.calls.map(([url]) => String(url))).toEqual([
+      BASE,
+      `${BASE}StormEvents_details-ftp_v1.0_d2024_c20260728.csv.gz`,
+      BASE,
+    ]);
+  });
+
+  it('re-downloads a year when an expired listing resolves a republished filename within the year cache TTL', async () => {
+    const OLD_2024 = 'StormEvents_details-ftp_v1.0_d2024_c20260728.csv.gz';
+    const NEW_2024 = 'StormEvents_details-ftp_v1.0_d2024_c20261119.csv.gz';
+    let activeFile = OLD_2024;
+    routeFetch({
+      [BASE]: () => listingResponse(listingHtml(activeFile)),
+      [`${BASE}${OLD_2024}`]: () => gzipResponse(`${HEADER}\r\n${ROWS[0]}\r\n`),
+      [`${BASE}${NEW_2024}`]: () => gzipResponse(`${HEADER}\r\n${ROWS[0]}\r\n${ROWS[1]}\r\n`),
+    });
+
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-08-18T00:00:00Z'));
+    const service = new StormEventsService(BASE);
+
+    await expect(service.resolveDetailsFile(2024, createMockContext())).resolves.toBe(OLD_2024);
+    expect(vi.mocked(fetch).mock.calls).toHaveLength(1);
+
+    vi.setSystemTime(new Date('2026-08-18T05:00:00Z'));
+    const stale = await service.search({ ...baseQuery, year: 2024 }, createMockContext());
+    expect(stale.sourceFile).toBe(OLD_2024);
+    expect(stale.totalCount).toBe(1);
+    expect(stale.events.map((e) => e.eventId)).toEqual(['1209832']);
+    expect(vi.mocked(fetch).mock.calls).toHaveLength(2);
+
+    // Hour 6 expires the listing; year bytes cached at hour 5 are still within TTL but stale.
+    activeFile = NEW_2024;
+    vi.setSystemTime(new Date('2026-08-18T06:00:00Z'));
+    const fresh = await service.search({ ...baseQuery, year: 2024 }, createMockContext());
+    expect(fresh.sourceFile).toBe(NEW_2024);
+    expect(fresh.totalCount).toBe(2);
+    expect(fresh.events.map((e) => e.eventId)).toEqual(['1209832', '1174463']);
+    expect(vi.mocked(fetch).mock.calls.map(([url]) => String(url))).toEqual([
+      BASE,
+      `${BASE}${OLD_2024}`,
+      BASE,
+      `${BASE}${NEW_2024}`,
+    ]);
+
+    // Subsequent searches for the same republished filename reuse the newly cached bytes.
+    vi.setSystemTime(new Date('2026-08-18T06:05:00Z'));
+    const cached = await service.search({ ...baseQuery, year: 2024 }, createMockContext());
+    expect(cached.sourceFile).toBe(NEW_2024);
+    expect(cached.totalCount).toBe(2);
+    expect(vi.mocked(fetch).mock.calls).toHaveLength(4);
+  });
+
+  it('re-downloads a cached year after another year 404 refreshes the listing to a republished filename', async () => {
+    const OLD_2024 = 'StormEvents_details-ftp_v1.0_d2024_c20260728.csv.gz';
+    const NEW_2024 = 'StormEvents_details-ftp_v1.0_d2024_c20261119.csv.gz';
+    const OLD_2025 = 'StormEvents_details-ftp_v1.0_d2025_c20260819.csv.gz';
+    const NEW_2025 = 'StormEvents_details-ftp_v1.0_d2025_c20261119.csv.gz';
+    let listingCalls = 0;
+    routeFetch({
+      [BASE]: () => {
+        listingCalls++;
+        return listingResponse(
+          listingCalls === 1 ? listingHtml(OLD_2024, OLD_2025) : listingHtml(NEW_2024, NEW_2025),
+        );
+      },
+      [`${BASE}${OLD_2024}`]: () => gzipResponse(`${HEADER}\r\n${ROWS[0]}\r\n`),
+      [`${BASE}${NEW_2024}`]: () => gzipResponse(`${HEADER}\r\n${ROWS[0]}\r\n${ROWS[1]}\r\n`),
+      [`${BASE}${OLD_2025}`]: () => new Response('Not Found', { status: 404 }),
+      [`${BASE}${NEW_2025}`]: () => gzipResponse(`${HEADER}\r\n${ROWS[2]}\r\n`),
+    });
+
+    const service = new StormEventsService(BASE);
+    const before = await service.search({ ...baseQuery, year: 2024 }, createMockContext());
+    expect(before.sourceFile).toBe(OLD_2024);
+    expect(before.totalCount).toBe(1);
+
+    // 2025's 404 clears and reloads the shared listing, updating 2024's resolved filename.
+    const y2025 = await service.search({ ...baseQuery, year: 2025 }, createMockContext());
+    expect(y2025.sourceFile).toBe(NEW_2025);
+    expect(y2025.totalCount).toBe(1);
+
+    const after = await service.search({ ...baseQuery, year: 2024 }, createMockContext());
+    expect(after.sourceFile).toBe(NEW_2024);
+    expect(after.totalCount).toBe(2);
+    expect(after.events.map((e) => e.eventId)).toEqual(['1209832', '1174463']);
+    expect(vi.mocked(fetch).mock.calls.map(([url]) => String(url))).toEqual([
+      BASE,
+      `${BASE}${OLD_2024}`,
+      `${BASE}${OLD_2025}`,
+      BASE,
+      `${BASE}${NEW_2025}`,
+      `${BASE}${NEW_2024}`,
+    ]);
+
+    // Repeating 2024 now hits the updated cache with zero extra fetches.
+    const cached = await service.search({ ...baseQuery, year: 2024 }, createMockContext());
+    expect(cached.sourceFile).toBe(NEW_2024);
+    expect(cached.totalCount).toBe(2);
+    expect(vi.mocked(fetch).mock.calls).toHaveLength(6);
+  });
+
+  it('replaces a republished year in place without evicting the other cached year or breaking LRU order', async () => {
+    const FILE_2023 = 'StormEvents_details-ftp_v1.0_d2023_c20260323.csv.gz';
+    const OLD_2024 = 'StormEvents_details-ftp_v1.0_d2024_c20260728.csv.gz';
+    const NEW_2024 = 'StormEvents_details-ftp_v1.0_d2024_c20261119.csv.gz';
+    const NEWER_2024 = 'StormEvents_details-ftp_v1.0_d2024_c20261120.csv.gz';
+    const FILE_2025 = 'StormEvents_details-ftp_v1.0_d2025_c20260728.csv.gz';
+    let active2024 = OLD_2024;
+    routeFetch({
+      [BASE]: () => listingResponse(listingHtml(FILE_2023, active2024, FILE_2025)),
+      [`${BASE}${FILE_2023}`]: () => gzipResponse(`${HEADER}\r\n${ROWS[0]}\r\n`),
+      [`${BASE}${OLD_2024}`]: () => gzipResponse(`${HEADER}\r\n${ROWS[0]}\r\n`),
+      [`${BASE}${NEW_2024}`]: () => gzipResponse(`${HEADER}\r\n${ROWS[0]}\r\n${ROWS[1]}\r\n`),
+      [`${BASE}${NEWER_2024}`]: () =>
+        gzipResponse(`${HEADER}\r\n${ROWS[0]}\r\n${ROWS[1]}\r\n${ROWS[2]}\r\n`),
+      [`${BASE}${FILE_2025}`]: () => gzipResponse(`${HEADER}\r\n${ROWS[3]}\r\n`),
+    });
+
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-08-18T00:00:00Z'));
+    const service = new StormEventsService(BASE);
+
+    await service.resolveDetailsFile(2024, createMockContext());
+    vi.setSystemTime(new Date('2026-08-18T05:00:00Z'));
+    // Fill both slots: [2024 (LRU), 2023 (MRU)].
+    await service.search({ ...baseQuery, year: 2024 }, createMockContext());
+    await service.search({ ...baseQuery, year: 2023 }, createMockContext());
+    expect(vi.mocked(fetch).mock.calls).toHaveLength(3);
+
+    // Republish 2024 at hour 6: replaces 2024 in place so 2023 remains resident.
+    active2024 = NEW_2024;
+    vi.setSystemTime(new Date('2026-08-18T06:00:00Z'));
+    const republished = await service.search({ ...baseQuery, year: 2024 }, createMockContext());
+    expect(republished.sourceFile).toBe(NEW_2024);
+    expect(republished.totalCount).toBe(2);
+    const afterRepublish = vi.mocked(fetch).mock.calls.length;
+    expect(afterRepublish).toBe(5); // +listing +NEW_2024
+
+    // 2023 is still cached (0 extra fetches) and becomes MRU: [2024 (LRU), 2023 (MRU)].
+    const stillResident = await service.search({ ...baseQuery, year: 2023 }, createMockContext());
+    expect(stillResident.sourceFile).toBe(FILE_2023);
+    expect(vi.mocked(fetch).mock.calls).toHaveLength(afterRepublish);
+
+    // Re-prime 2023 once its TTL expires so 2024 is LRU again: [2024 (LRU), 2023 (MRU)].
+    vi.setSystemTime(new Date('2026-08-18T11:30:00Z'));
+    await service.search({ ...baseQuery, year: 2023 }, createMockContext());
+    const afterReprime2023 = vi.mocked(fetch).mock.calls.length;
+    expect(afterReprime2023).toBe(6);
+
+    // Hour 12 expires listing; republish 2024 to NEWER_2024 -> promotes 2024 to MRU: [2023, 2024].
+    active2024 = NEWER_2024;
+    vi.setSystemTime(new Date('2026-08-18T12:00:00Z'));
+    const secondRepublish = await service.search({ ...baseQuery, year: 2024 }, createMockContext());
+    expect(secondRepublish.sourceFile).toBe(NEWER_2024);
+    expect(secondRepublish.totalCount).toBe(3);
+
+    // Loading 2025 must evict 2023 (LRU), keeping 2024 (MRU) resident with 0 extra fetches.
+    await service.search({ ...baseQuery, year: 2025 }, createMockContext());
+    const afterLoad2025 = vi.mocked(fetch).mock.calls.length;
+
+    const retained2024 = await service.search({ ...baseQuery, year: 2024 }, createMockContext());
+    expect(retained2024.sourceFile).toBe(NEWER_2024);
+    expect(retained2024.totalCount).toBe(3);
+    expect(vi.mocked(fetch).mock.calls).toHaveLength(afterLoad2025);
+
+    await service.search({ ...baseQuery, year: 2023 }, createMockContext());
+    expect(vi.mocked(fetch).mock.calls).toHaveLength(afterLoad2025 + 1);
+  });
+
+  it('fetches a republished export after a cancelled scan instead of reusing superseded cached bytes', async () => {
+    const OLD_2024 = 'StormEvents_details-ftp_v1.0_d2024_c20260728.csv.gz';
+    const NEW_2024 = 'StormEvents_details-ftp_v1.0_d2024_c20261119.csv.gz';
+    let activeFile = OLD_2024;
+    routeFetch({
+      [BASE]: () => listingResponse(listingHtml(activeFile)),
+      [`${BASE}${OLD_2024}`]: () => gzipResponse(`${HEADER}\r\n${ROWS[0]}\r\n`),
+      [`${BASE}${NEW_2024}`]: () => gzipResponse(`${HEADER}\r\n${ROWS[0]}\r\n${ROWS[1]}\r\n`),
+    });
+
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-08-18T00:00:00Z'));
+    const service = new StormEventsService(BASE);
+    await service.resolveDetailsFile(2024, createMockContext());
+
+    vi.setSystemTime(new Date('2026-08-18T05:00:00Z'));
+    const controller = new AbortController();
+    const reason = new Error('stop scan');
+    const push = CsvStreamReader.prototype.push;
+    const pushSpy = vi.spyOn(CsvStreamReader.prototype, 'push').mockImplementation(function (
+      this: CsvStreamReader,
+      text,
+    ) {
+      const rows = push.call(this, text);
+      controller.abort(reason);
+      return rows;
+    });
+    await expect(
+      service.search(
+        { ...baseQuery, year: 2024 },
+        createMockContext({ signal: controller.signal }),
+      ),
+    ).rejects.toBe(reason);
+    pushSpy.mockRestore();
+    expect(vi.mocked(fetch).mock.calls).toHaveLength(2);
+
+    activeFile = NEW_2024;
+    vi.setSystemTime(new Date('2026-08-18T06:00:00Z'));
+    const result = await service.search({ ...baseQuery, year: 2024 }, createMockContext());
+    expect(result.sourceFile).toBe(NEW_2024);
+    expect(result.totalCount).toBe(2);
+    expect(vi.mocked(fetch).mock.calls.map(([url]) => String(url))).toEqual([
+      BASE,
+      `${BASE}${OLD_2024}`,
+      BASE,
+      `${BASE}${NEW_2024}`,
+    ]);
+  });
 });
 
 describe('StormEventsService — an H-magnitude damage cell', () => {
@@ -1254,6 +1496,80 @@ describe('StormEventsService — a body that does not decompress', () => {
     await service.search({ ...baseQuery, year: 2024 }, createMockContext());
 
     expect(fileFetches()).toBe(afterFirst);
+  });
+
+  it('does not evict a newer cached file when an older overlapping scan fails decompression', async () => {
+    const OLD_2024 = 'StormEvents_details-ftp_v1.0_d2024_c20260728.csv.gz';
+    const NEW_2024 = 'StormEvents_details-ftp_v1.0_d2024_c20261119.csv.gz';
+    let activeFile = OLD_2024;
+    routeFetch({
+      [BASE]: () => listingResponse(listingHtml(activeFile)),
+      [`${BASE}${OLD_2024}`]: () => gzipResponse(`${HEADER}\r\n${ROWS[0]}\r\n`),
+      [`${BASE}${NEW_2024}`]: () => gzipResponse(`${HEADER}\r\n${ROWS[0]}\r\n${ROWS[1]}\r\n`),
+    });
+
+    const RealTextDecoderStream = globalThis.TextDecoderStream;
+    const { promise: scanStarted, resolve: enteredScan } = Promise.withResolvers<void>();
+    const { promise: allowFailure, resolve: triggerFailure } = Promise.withResolvers<void>();
+
+    let decoderCalls = 0;
+    vi.stubGlobal(
+      'TextDecoderStream',
+      class {
+        readable: TextDecoderStream['readable'];
+        writable: TextDecoderStream['writable'];
+        constructor() {
+          decoderCalls++;
+          if (decoderCalls === 1) {
+            this.readable = new ReadableStream<string>(
+              {
+                async pull(stream) {
+                  enteredScan();
+                  await allowFailure;
+                  stream.error(new TypeError('corrupt gzip'));
+                },
+              },
+              { highWaterMark: 0 },
+            );
+            this.writable = new WritableStream();
+          } else {
+            const real = new RealTextDecoderStream();
+            this.readable = real.readable;
+            this.writable = real.writable;
+          }
+        }
+      },
+    );
+
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-08-18T00:00:00Z'));
+    const service = new StormEventsService(BASE);
+
+    const staleScan = service.search({ ...baseQuery, year: 2024 }, createMockContext());
+    await scanStarted;
+
+    // Advance past TTL so a concurrent search refreshes the listing and caches NEW_2024.
+    activeFile = NEW_2024;
+    vi.setSystemTime(new Date('2026-08-18T07:00:00Z'));
+    const fresh = await service.search({ ...baseQuery, year: 2024 }, createMockContext());
+    expect(fresh.sourceFile).toBe(NEW_2024);
+    expect(fresh.totalCount).toBe(2);
+
+    // The older scan now fails decompression; it must not evict NEW_2024.
+    triggerFailure();
+    const error = await rejection(staleScan);
+    expect(error.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
+    expect(error.data).toMatchObject({
+      reason: 'service_unavailable',
+      year: 2024,
+      sourceFile: OLD_2024,
+    });
+
+    const afterOverlap = vi.mocked(fetch).mock.calls.length;
+    const cached = await service.search({ ...baseQuery, year: 2024 }, createMockContext());
+    expect(cached.sourceFile).toBe(NEW_2024);
+    expect(cached.totalCount).toBe(2);
+    expect(vi.mocked(fetch).mock.calls).toHaveLength(afterOverlap);
   });
 });
 

@@ -70,7 +70,7 @@ const REQUIRED_COLUMNS = [
 ] as const;
 
 type CachedListing = { files: Map<number, string>; fetchedAtMs: number };
-type CachedYear = { bytes: Uint8Array<ArrayBuffer>; fetchedAtMs: number };
+type CachedYear = { sourceFile: string; bytes: Uint8Array<ArrayBuffer>; fetchedAtMs: number };
 type YearBundle = { year: number; sourceFile: string; bytes: Uint8Array<ArrayBuffer> };
 
 /**
@@ -385,7 +385,7 @@ export class StormEventsService {
     ctx: Context,
   ): Promise<Uint8Array<ArrayBuffer>> {
     const cached = this.years.get(year);
-    if (cached && Date.now() - cached.fetchedAtMs < CACHE_TTL_MS) {
+    if (cached && cached.sourceFile === file && Date.now() - cached.fetchedAtMs < CACHE_TTL_MS) {
       // Re-insert so the least recently used year stays at the front.
       this.years.delete(year);
       this.years.set(year, cached);
@@ -411,7 +411,7 @@ export class StormEventsService {
     );
 
     this.years.delete(year);
-    this.years.set(year, { bytes, fetchedAtMs: Date.now() });
+    this.years.set(year, { sourceFile: file, bytes, fetchedAtMs: Date.now() });
     while (this.years.size > MAX_CACHED_YEARS) {
       const oldest = this.years.keys().next().value;
       if (oldest === undefined) break;
@@ -466,7 +466,10 @@ export class StormEventsService {
           chunk = await reader.read();
         } catch (cause) {
           signal.throwIfAborted();
-          this.years.delete(bundle.year);
+          // Guard by sourceFile so a failed older scan cannot evict a newer cached export.
+          if (this.years.get(bundle.year)?.sourceFile === bundle.sourceFile) {
+            this.years.delete(bundle.year);
+          }
           throw serviceUnavailable(
             `The NCEI Storm Events bundle for ${bundle.year} did not decompress — the download was truncated, or the server returned something other than the gzip file. The copy that failed has been discarded.`,
             { reason: 'service_unavailable', year: bundle.year, sourceFile: bundle.sourceFile },
