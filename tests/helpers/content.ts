@@ -20,3 +20,8 @@ export function firstText(blocks: ContentBlock[]): string {
   }
   return block.text;
 }
+
+/** Join every text content block in order, ignoring non-text blocks. */
+export function allText(blocks: readonly ContentBlock[]): string {
+  return blocks.map((block) => (block.type === 'text' ? block.text : '')).join('\n');
+}
