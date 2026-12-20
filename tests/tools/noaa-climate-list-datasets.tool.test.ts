@@ -44,6 +44,18 @@ beforeEach(() => {
 });
 
 describe('noaaClimateListDatasets', () => {
+  it('rejects reversed times on one day before fetching the catalog', async () => {
+    const result = await runToolContract(noaaClimateListDatasets, {
+      startDate: '2024-12-31T12:00:00.001',
+      endDate: '2024-12-31T12:00:00',
+    });
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toMatchObject({
+      error: { data: { reason: 'validation_error' } },
+    });
+    expect(getCdoService().listDatasets).not.toHaveBeenCalled();
+  });
+
   it('composes a date-filtered empty page with the applied limit notice', async () => {
     const result = await runToolContract(noaaClimateListDatasets, {
       startDate: '21000101',
@@ -110,7 +122,8 @@ describe('noaaClimateListDatasets', () => {
         typeof getCdoService
       >);
       const result = await runToolContract(noaaClimateListDatasets, {
-        startDate: '20200101',
+        startDate: '2024-12-31T12:00:00',
+        endDate: '2024-12-31T18:00:00',
         limit: 1,
         offset,
         sortField: 'name',
@@ -196,7 +209,11 @@ describe('noaaClimateListDatasets', () => {
     [{ endDate: '1600-1-1' }, []],
     [{ startDate: '2024-12-31' }, ['GHCND', 'GSOM']],
     [{ endDate: '17630101' }, ['GHCND', 'GSOM']],
-    [{ startDate: '2024-12-31T00:00:00.001' }, []],
+    [{ startDate: '2024-12-31T00:00:00.001' }, ['GHCND', 'GSOM']],
+    [{ startDate: '2024-12-31T23:59:59.999' }, ['GHCND', 'GSOM']],
+    [{ startDate: '2025-1-1' }, []],
+    [{ endDate: '1762-12-31T23:59:59.999' }, []],
+    [{ startDate: '20241231', endDate: '2025-1-1' }, ['GHCND', 'GSOM']],
   ])('locally filters dataset coverage %j', async (dates, ids) => {
     const result = await runToolContract(noaaClimateListDatasets, dates);
     expect(result.isError).not.toBe(true);

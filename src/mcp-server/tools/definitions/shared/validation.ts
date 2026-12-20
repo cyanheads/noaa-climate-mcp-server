@@ -150,6 +150,14 @@ export function toUtcMillis(value: string): number {
   return Date.parse(normalized.length === 10 ? `${normalized}T00:00:00Z` : `${normalized}Z`);
 }
 
+/** Milliseconds in a UTC calendar day. */
+export const MS_PER_DAY = 86_400_000;
+
+/** CDO coverage and range limits use whole UTC dates. Check interval ordering before flooring. */
+export function toUtcDayMillis(value: string): number {
+  return Math.floor(toUtcMillis(value) / MS_PER_DAY) * MS_PER_DAY;
+}
+
 /**
  * The form a validated CDO date takes on the wire: canonical, zero-padded and
  * dashed, with any time-of-day preserved.

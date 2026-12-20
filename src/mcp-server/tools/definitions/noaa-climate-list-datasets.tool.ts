@@ -16,6 +16,7 @@ import {
   pageLimitSchema,
   stationIdFilter,
   stationNormalizationNotice,
+  toUtcDayMillis,
   toUtcMillis,
 } from '@/mcp-server/tools/definitions/shared/validation.js';
 import { getCdoService } from '@/services/cdo/cdo-service.js';
@@ -37,10 +38,10 @@ export const noaaClimateListDatasets = tool('noaa_climate_list_datasets', {
       'Filter to datasets covering this station ID (e.g., "GHCND:USW00024233"). Optional.',
     ).optional(),
     startDate: isoDateFilter(
-      'Inclusive lower coverage bound: dataset maxdate must be on or after this date. Applied locally to the complete matching catalog before pagination. Optional.',
+      'Optional inclusive lower bound. Dataset maxdate must be on or after this UTC calendar day. Times determine interval order only. Applied locally to the complete matching catalog before pagination.',
     ).optional(),
     endDate: isoDateFilter(
-      'Inclusive upper coverage bound: dataset mindate must be on or before this date. Applied locally before pagination. Optional.',
+      'Optional inclusive upper bound. Dataset mindate must be on or before this UTC calendar day. Times determine interval order only. Applied locally before pagination.',
     ).optional(),
     sortField: z
       .enum(['id', 'name', 'mindate', 'maxdate', 'datacoverage'])
@@ -239,12 +240,12 @@ export const noaaClimateListDatasets = tool('noaa_climate_list_datasets', {
     let results = response.results ?? [];
     let totals: CollectionTotal;
     if (filterDates) {
-      const start = input.startDate === undefined ? undefined : toUtcMillis(input.startDate);
-      const end = input.endDate === undefined ? undefined : toUtcMillis(input.endDate);
+      const start = input.startDate === undefined ? undefined : toUtcDayMillis(input.startDate);
+      const end = input.endDate === undefined ? undefined : toUtcDayMillis(input.endDate);
       const filtered = results.filter(
         (dataset) =>
-          (start === undefined || toUtcMillis(dataset.maxdate) >= start) &&
-          (end === undefined || toUtcMillis(dataset.mindate) <= end),
+          (start === undefined || toUtcDayMillis(dataset.maxdate) >= start) &&
+          (end === undefined || toUtcDayMillis(dataset.mindate) <= end),
       );
       totals = {
         totalCount: filtered.length,
