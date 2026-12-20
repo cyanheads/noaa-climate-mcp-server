@@ -23,7 +23,7 @@ NOAA Climate Data Online (CDO) API v2, NCEI Access Data Service (Daily Summaries
 - `noaa_climate_find_stations` — search weather stations by location, bounding box, dataset
 - `noaa_climate_get_station` — fetch full metadata for a single station
 - `noaa_climate_fetch_data` — fetch historical observations with date range validation and unit selection
-- `noaa_climate_get_daily_summaries` — keyless multi-year daily observations at one GHCN station. Return a page of dates and, with `CANVAS_PROVIDER_TYPE=duckdb`, stage series longer than a page for SQL.
+- `noaa_climate_get_daily_summaries` — keyless multi-year daily observations at one GHCN station. Return a page of dates and, with `CANVAS_PROVIDER_TYPE=duckdb`, stage series longer than a page for SQL at `offset` 0 only; follow-up pages omit `canvas_id`/`table`, and non-abort capacity or staging failures drop any acquired canvas and degrade to a composed page notice.
 - `noaa_climate_dataframe_describe` and `noaa_climate_dataframe_query` — inspect and query a staged series by private `canvas_id` on the issuing process.
 - `noaa_climate_dataframe_drop` — delete that canvas only when `NOAA_ENABLE_DATAFRAME_DROP=true`.
 - `noaa_climate_get_normals` — read one station's 1991–2020 U.S. Climate Normals (monthly, daily, hourly, annual/seasonal) in NCEI's native units, with completeness flags; CDO's `NORMAL_*` datasets are the superseded 1981–2010 normals. Query the first 50 distinct normalized IDs and disclose `omittedDatatypeIds`. `NOAA_CLAMP_LIMITS=false` rejects arrays longer than 50.
@@ -85,7 +85,7 @@ The implementation itself is the canonical example. Start with these representat
 | Tool | `src/mcp-server/tools/definitions/noaa-climate-list-location-categories.tool.ts` | Strict input/output schemas, declared errors, success enrichment, and equivalent `format()` text |
 | Tool | `src/mcp-server/tools/definitions/noaa-climate-get-station.tool.ts` | Cross-tool ID workflow, typed failure routing, and sparse upstream fields preserved as optional |
 | Resource | `src/mcp-server/resources/definitions/noaa-station.resource.ts` | URI-template params, request context propagation, and typed not-found recovery |
-| Config | `src/config/server-config.ts` | Lazy `parseEnvConfig()` mapping from `token` to the required `NOAA_CDO_TOKEN` env var |
+| Config | `src/config/server-config.ts` | Lazy `parseEnvConfig()` mapping from `token` to `NOAA_CDO_TOKEN` (required for CDO requests only) |
 | Entry point | `src/index.ts` | Machine-name identity, tool/resource registration, service initialization, and server instructions |
 
 There are no prompts. Do not add prompt examples or prompt directories to documentation until the server exposes a real prompt.
