@@ -13,6 +13,12 @@
  * @module tests/fixtures/billion-dollar-disasters
  */
 
+/** NCEI's complete District of Columbia event export. */
+export const EVENTS_DC_CSV = `Weather and Climate Billion-Dollar Disasters to affect District of Columbia from 1980-2024
+Cost values are in millions of dollars
+Name,Disaster,Begin Date,End Date,CPI-Adjusted Cost,Unadjusted Cost,Deaths
+`;
+
 /** The national per-event export: two preamble lines, then the header. Costs in millions. */
 export const EVENTS_US_CSV = `Weather and Climate Billion-Dollar Disasters to affect the U.S. from 1980-2024
 Cost values are in millions of dollars

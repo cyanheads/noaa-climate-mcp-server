@@ -5,18 +5,9 @@
  * @module tests/services/billion-dollar-disasters-service.test
  */
 
-import type { McpError } from '@cyanheads/mcp-ts-core/errors';
+import { JsonRpcErrorCode, type McpError } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-
-// Execute the retried function once, without backoff delays.
-vi.mock('@cyanheads/mcp-ts-core/utils', async (importOriginal) => {
-  const original = await importOriginal<typeof import('@cyanheads/mcp-ts-core/utils')>();
-  return {
-    ...original,
-    withRetry: vi.fn(async (fn: () => Promise<unknown>) => fn()),
-  };
-});
 
 import { BillionDollarDisastersService } from '@/services/billion-dollar-disasters/billion-dollar-disasters-service.js';
 import type {
@@ -26,6 +17,7 @@ import type {
 import {
   EVENTS_CA_CSV,
   EVENTS_CA_CSV_CROSSING_NEW_YEAR,
+  EVENTS_DC_CSV,
   EVENTS_US_CSV,
   EVENTS_US_CSV_DECLARING_BILLIONS,
   EVENTS_US_CSV_DECLARING_UNKNOWN_UNIT,
@@ -90,6 +82,7 @@ beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn());
 });
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -290,6 +283,38 @@ describe('per-year export shapes', () => {
 });
 
 describe('scope resolution', () => {
+  it('keeps the full span of populated DC exports even on filtered or exhausted pages', async () => {
+    serveExports({ 'events-DC.csv': EVENTS_CA_CSV, 'time-series-DC.csv': TIME_SERIES_CA_CSV });
+    const client = service();
+    const ctx = createMockContext();
+    for (const filter of [{ offset: 10 }, { startYear: 2026 }]) {
+      const request = query({ state: ' dc ', ...filter });
+      expect(await client.searchEvents(request, ctx)).toMatchObject({
+        disasters: [],
+        firstYear: 1982,
+        lastYear: 2017,
+      });
+      expect(await client.searchSummaries(request, ctx)).toMatchObject({
+        summaries: [],
+        firstYear: 1983,
+        lastYear: 2024,
+      });
+    }
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('propagates caller cancellation without retrying', async () => {
+    const controller = new AbortController();
+    vi.mocked(fetch).mockImplementationOnce(async (_url, init) => {
+      controller.abort();
+      throw init?.signal?.reason;
+    });
+    await expect(
+      service().searchEvents(query(), createMockContext({ signal: controller.signal })),
+    ).rejects.toMatchObject({ code: JsonRpcErrorCode.RequestCancelled });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
   it('requests the national export when no state is given', async () => {
     serveExports(NATIONAL_EXPORTS);
     await service().searchEvents(query(), createMockContext());
@@ -460,6 +485,75 @@ describe('filtering and paging', () => {
       'Severe Storm',
       'Tropical Cyclone',
     ]);
+  });
+});
+
+describe('archived exports', () => {
+  it('caches the complete header-only DC export without inventing a year', async () => {
+    serveExports({ 'events-DC.csv': `${EVENTS_DC_CSV}\r\n  \n` });
+    const client = service();
+    for (const state of [' dc ', 'DC']) {
+      expect(await client.searchEvents(query({ state }), createMockContext())).toEqual({
+        sourceFile: 'events-DC.csv',
+        declaredCostUnit: 'millions of dollars',
+        disasters: [],
+        totalCount: 0,
+        disasterTypesInFile: [],
+      });
+    }
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['missing column', EVENTS_DC_CSV.replace(',Deaths', '')],
+    ['missing unit', EVENTS_DC_CSV.replace('millions', '')],
+    ['unknown unit', EVENTS_DC_CSV.replace('millions', 'constructor')],
+    ['garbage', `${EVENTS_DC_CSV}garbage`],
+    ['empty fields', `${EVENTS_DC_CSV},,,,,,`],
+    ['partial record', `${EVENTS_DC_CSV}not,a,row`],
+    ['quoted garbage', `${EVENTS_DC_CSV}""`],
+  ])('rejects a DC file with %s before caching', async (_, body) => {
+    const client = service();
+    const read = () => client.searchEvents(query({ state: 'DC' }), createMockContext());
+    serveExports({ 'events-DC.csv': body });
+    await expect(read()).rejects.toMatchObject({ data: { reason: 'malformed_export' } });
+    serveExports({ 'events-DC.csv': EVENTS_DC_CSV });
+    await expect(read()).resolves.toMatchObject({ totalCount: 0 });
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('refuses other empty state files and header-only summaries', async () => {
+    serveExports({
+      'events-CA.csv': EVENTS_DC_CSV,
+      'time-series-DC.csv': TIME_SERIES_CA_CSV.split('\n').slice(0, 4).join('\n'),
+    });
+    const client = service();
+    const malformed = { data: { reason: 'malformed_export' } };
+    await expect(
+      client.searchEvents(query({ state: 'CA' }), createMockContext()),
+    ).rejects.toMatchObject(malformed);
+    await expect(
+      client.searchSummaries(query({ state: 'DC' }), createMockContext()),
+    ).rejects.toMatchObject(malformed);
+  });
+
+  it('bounds retries for a stalled download by one 45-second deadline', async () => {
+    vi.useFakeTimers();
+    vi.mocked(fetch).mockImplementation(
+      (_url, init) =>
+        new Promise<Response>((_, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), {
+            once: true,
+          });
+        }),
+    );
+    const pending = rejection(service().searchEvents(query(), createMockContext()));
+    await vi.advanceTimersByTimeAsync(45_000);
+    expect(await pending).toMatchObject({
+      code: JsonRpcErrorCode.Timeout,
+      data: { deadlineMs: 45_000 },
+    });
+    expect(vi.mocked(fetch).mock.calls.length).toBeGreaterThan(1);
   });
 });
 

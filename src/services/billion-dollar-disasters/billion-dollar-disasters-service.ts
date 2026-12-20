@@ -18,10 +18,15 @@
  */
 
 import type { Context } from '@cyanheads/mcp-ts-core';
-import { McpError, notFound, serializationError } from '@cyanheads/mcp-ts-core/errors';
+import {
+  McpError,
+  notFound,
+  serializationError,
+  serviceUnavailable,
+} from '@cyanheads/mcp-ts-core/errors';
 import { fetchWithTimeout, requestContextService, withRetry } from '@cyanheads/mcp-ts-core/utils';
 import { CsvStreamReader } from '@/services/csv/csv-stream-reader.js';
-import { explainUpstreamFailure } from '@/services/upstream-failure.js';
+import { explainUpstreamFailure, isHtmlPage } from '@/services/upstream-failure.js';
 import {
   ALL_DISASTERS,
   type BillionDollarDisaster,
@@ -57,10 +62,20 @@ const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const MAX_CACHED_FILES = 8;
 
 /** The cost units NCEI declares, and what each is worth in dollars. */
-const COST_UNIT_MULTIPLIERS: Record<string, number> = {
-  millions: 1_000_000,
-  billions: 1_000_000_000,
-};
+const COST_UNIT_MULTIPLIERS = new Map([
+  ['millions', 1_000_000],
+  ['billions', 1_000_000_000],
+]);
+
+const EVENT_COLUMNS = [
+  'Name',
+  'Disaster',
+  'Begin Date',
+  'End Date',
+  'CPI-Adjusted Cost',
+  'Unadjusted Cost',
+  'Deaths',
+];
 
 /**
  * The unit sentence NCEI puts in each file's preamble.
@@ -85,7 +100,7 @@ type ParsedExport = {
   declaredUnit: string;
   /** Dollars per declared unit — the single place a cost is scaled. */
   costMultiplier: number;
-  header: string[];
+  column: Map<string, number>;
   rows: string[][];
 };
 
@@ -130,7 +145,7 @@ export class BillionDollarDisastersService {
   /** Individual disasters, filtered and paged. */
   async searchEvents(query: DisasterQuery, ctx: Context): Promise<DisasterEventsResult> {
     const parsed = await this.loadExport(exportName('events', query.state), query.state, ctx);
-    const column = columnIndex(parsed, ['Name', 'Disaster', 'Begin Date', 'End Date']);
+    const { column } = parsed;
 
     const disasterTypesInFile = new Set<string>();
     const years: number[] = [];
@@ -194,7 +209,7 @@ export class BillionDollarDisastersService {
   /** Per-year counts and costs by disaster class, filtered and paged. */
   async searchSummaries(query: DisasterQuery, ctx: Context): Promise<DisasterSummaryResult> {
     const parsed = await this.loadExport(exportName('time-series', query.state), query.state, ctx);
-    const column = columnIndex(parsed, ['State', 'Year']);
+    const { column } = parsed;
 
     const years: number[] = [];
     const summaries: DisasterYearSummary[] = [];
@@ -339,18 +354,24 @@ export class BillionDollarDisastersService {
     let text: string;
     try {
       text = await withRetry(
-        async () => {
+        async ({ signal, remainingMs }) => {
           ctx.log.debug('Downloading billion-dollar disasters export', { file });
-          const response = await fetchWithTimeout(url, REQUEST_TIMEOUT_MS, retryCtx, {
-            signal: ctx.signal,
-            expectedStatuses: [404],
-          });
+          const response = await fetchWithTimeout(
+            url,
+            Math.min(REQUEST_TIMEOUT_MS, remainingMs),
+            retryCtx,
+            {
+              signal,
+              expectedStatuses: [404],
+            },
+          );
           return response.text();
         },
         {
           operation: 'billionDollarDisasters.download',
           context: retryCtx,
           baseDelayMs: 1000,
+          deadlineMs: 45_000,
           signal: ctx.signal,
         },
       );
@@ -360,15 +381,26 @@ export class BillionDollarDisastersService {
       // internal URL.
       if (!isMissingUpstreamFile(error))
         throw explainUpstreamFailure(error, 'NCEI billion-dollar disasters export download');
+      if (file.endsWith('-US.csv')) {
+        throw serviceUnavailable(
+          `NCEI is not publishing the national billion-dollar disasters export "${file}" right now.`,
+          { sourceFile: file, status: 404 },
+          { cause: error },
+        );
+      }
       throw notFound(
-        state === undefined
-          ? `NCEI is not publishing the national billion-dollar disasters export "${file}" right now.`
-          : `NCEI publishes no billion-dollar disasters export for state "${state}". Not every two-letter code has one — American Samoa (AS) and the Northern Mariana Islands (MP) have no export, while the 50 states, DC, PR, VI, and GU do.`,
+        `NCEI publishes no billion-dollar disasters export for state "${state}". Not every two-letter code has one — American Samoa (AS) and the Northern Mariana Islands (MP) have no export, while the 50 states, DC, PR, VI, and GU do.`,
         { reason: 'unknown_state', sourceFile: file },
         { cause: error },
       );
     }
 
+    if (isHtmlPage(text)) {
+      throw serviceUnavailable(
+        `NCEI returned an HTML page instead of the billion-dollar disasters export "${file}".`,
+        { sourceFile: file },
+      );
+    }
     const parsed = parseExport(file, text);
     this.exports.delete(file);
     this.exports.set(file, { parsed, fetchedAtMs: Date.now() });
@@ -414,7 +446,7 @@ function parseExport(sourceFile: string, text: string): ParsedExport {
     .map((record) => record.join(','))
     .join('\n');
   const declaredUnit = DECLARED_UNIT_PATTERN.exec(preamble)?.[1]?.toLowerCase();
-  const costMultiplier = declaredUnit ? COST_UNIT_MULTIPLIERS[declaredUnit] : undefined;
+  const costMultiplier = declaredUnit ? COST_UNIT_MULTIPLIERS.get(declaredUnit) : undefined;
   if (!declaredUnit || costMultiplier === undefined) {
     throw serializationError(
       `Billion-dollar disasters export ${sourceFile} does not declare a cost unit this server recognizes. NCEI states the unit in the file's own preamble, and it differs between the per-event and per-year exports, so no default can be assumed.`,
@@ -423,40 +455,55 @@ function parseExport(sourceFile: string, text: string): ParsedExport {
   }
 
   const header = (records[headerIndex] as string[]).map((name) => name.trim());
-  // A blank line parses to a single empty field; it is not a row.
-  const rows = records.slice(headerIndex + 1).filter((record) => record.length > 1);
-  if (rows.length === 0) {
+  const events = sourceFile.startsWith('events-');
+  const column = new Map(header.map((name, index) => [name, index]));
+  const required = events ? EVENT_COLUMNS : ['State', 'Year'];
+  const missing = required.filter((name) => !column.has(name));
+  if (missing.length > 0) {
+    throw serializationError(
+      `Billion-dollar disasters export ${sourceFile} is missing expected columns: ${missing.join(', ')}.`,
+      { reason: 'malformed_export', sourceFile, missing },
+    );
+  }
+  const rows = records
+    .slice(headerIndex + 1)
+    .filter((record) => record.length > 1 || record[0]?.trim());
+  /** The CSV reader treats a quoted empty field as a blank line, so check the raw tail too. */
+  const emptyDcArchive =
+    sourceFile === 'events-DC.csv' &&
+    header.length === EVENT_COLUMNS.length &&
+    text.trimEnd().endsWith(EVENT_COLUMNS.join(','));
+  if (rows.length === 0 && !emptyDcArchive) {
     throw serializationError(
       `Billion-dollar disasters export ${sourceFile} carried a header but no rows.`,
       { reason: 'malformed_export', sourceFile },
     );
   }
 
-  return { sourceFile, declaredUnit, costMultiplier, header, rows };
-}
-
-/** Map header names to column positions, failing loudly if the export changed shape. */
-function columnIndex(parsed: ParsedExport, required: string[]): Map<string, number> {
-  const column = new Map(parsed.header.map((name, index) => [name, index] as const));
-  const missing = required.filter((name) => !column.has(name));
-  if (missing.length > 0) {
-    throw serializationError(
-      `Billion-dollar disasters export ${parsed.sourceFile} is missing expected columns: ${missing.join(', ')}.`,
-      { reason: 'malformed_export', sourceFile: parsed.sourceFile, missing },
-    );
+  for (const row of rows) {
+    const cell = (name: string) => row[column.get(name) ?? -1]?.trim() ?? '';
+    const dated = events
+      ? COMPACT_DATE_PATTERN.test(cell('Begin Date')) && COMPACT_DATE_PATTERN.test(cell('End Date'))
+      : toNumber(cell('Year')) !== undefined;
+    if (!dated || row.length !== header.length) {
+      throw serializationError(
+        `Billion-dollar disasters export ${sourceFile} contains an incomplete or undated row.`,
+        { reason: 'malformed_export', sourceFile },
+      );
+    }
   }
-  return column;
+  return { sourceFile, declaredUnit, costMultiplier, column, rows };
 }
 
 /** What every read reports about the file it came from, including its real year span. */
 function describeSource(parsed: ParsedExport, years: number[]) {
-  const sorted = [...years].sort((a, b) => a - b);
-  return {
+  const source = {
     sourceFile: parsed.sourceFile,
     declaredCostUnit: `${parsed.declaredUnit} of dollars`,
-    firstYear: sorted[0] ?? 0,
-    lastYear: sorted.at(-1) ?? 0,
   };
+  return years.length
+    ? { ...source, firstYear: Math.min(...years), lastYear: Math.max(...years) }
+    : source;
 }
 
 /**

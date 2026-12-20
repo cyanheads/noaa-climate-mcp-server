@@ -89,10 +89,11 @@ export type BillionDollarSource = {
   sourceFile: string;
   /** The cost unit the file declares in its own preamble, verbatim. */
   declaredCostUnit: string;
-  /** Earliest and latest year present in the file, read from the rows themselves. */
-  firstYear: number;
-  lastYear: number;
-};
+} & (
+  | { firstYear: number; lastYear: number }
+  /** The archived DC event export has no rows to date. */
+  | { firstYear?: never; lastYear?: never }
+);
 
 export type DisasterQuery = {
   /** Two-letter US postal code, or undefined for the national export. */

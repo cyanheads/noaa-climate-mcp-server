@@ -5,13 +5,19 @@
  */
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
-import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
+import { upstreamOutageReason } from '@/mcp-server/tools/definitions/shared/upstream-availability.js';
 import {
   applyPageLimit,
   pageLimitSchema,
 } from '@/mcp-server/tools/definitions/shared/validation.js';
 import { getBillionDollarDisastersService } from '@/services/billion-dollar-disasters/billion-dollar-disasters-service.js';
-import { DISASTER_TYPES } from '@/services/billion-dollar-disasters/types.js';
+import {
+  type BillionDollarSource,
+  DISASTER_TYPES,
+  type DisasterEventsResult,
+  type DisasterSummaryResult,
+} from '@/services/billion-dollar-disasters/types.js';
 
 /** The first year NCEI's assessment covers. */
 const FIRST_COVERED_YEAR = 1980;
@@ -55,7 +61,7 @@ export const noaaClimateGetBillionDollarDisasters = tool(
   {
     title: 'Get NOAA Billion-Dollar Disasters',
     description:
-      'Query NOAA/NCEI’s retired Billion-Dollar Weather and Climate Disasters archive (1980–2024), with CPI-adjusted and unadjusted costs and deaths. No years after 2024 are added; CPI adjustments are preserved from the archive, not rebased to current prices. Every cost is in WHOLE US DOLLARS, converted from each export’s declared unit (declaredCostUnit): millions per event, billions per national year, millions per state year. Default calls return individual disasters; summary=true returns per-year counts and costs by class plus an "All Disasters" total. Filter with startYear/endYear (overlapping disasters included), disasterType (exact NCEI class, e.g. "Tropical Cyclone"), minCostInUsd, and state (two-letter postal code). coveredYears reports the span actually present in the export. Under a state scope, per-event rows carry the NATIONAL cost of disasters that reached that state, never a state share, so summing states double-counts; per-year rows carry a binned range instead of a point estimate. Separate from CDO and noaa_climate_search_storm_events; no token required.',
+      'Query NOAA/NCEI’s retired Billion-Dollar Weather and Climate Disasters archive (1980–2024), with CPI-adjusted and unadjusted costs and deaths. No years after 2024 are added; CPI adjustments are preserved from the archive, not rebased to current prices. Every cost is in WHOLE US DOLLARS, converted from each export’s declared unit (declaredCostUnit): millions per event, billions per national year, millions per state year. Default calls return individual disasters; summary=true returns per-year counts and costs by class plus an "All Disasters" total. Filter with startYear/endYear (overlapping disasters included), disasterType (exact NCEI class, e.g. "Tropical Cyclone"), minCostInUsd, and state (two-letter postal code). coveredYears reports the export’s row-derived span and is omitted for DC’s empty event file. Under a state scope, per-event rows carry the NATIONAL cost of disasters that reached that state, never a state share, so summing states double-counts; per-year rows carry a binned range instead of a point estimate. Separate from CDO and noaa_climate_search_storm_events; no token required.',
     annotations: { readOnlyHint: true, openWorldHint: true },
 
     input: z.object({
@@ -83,7 +89,10 @@ export const noaaClimateGetBillionDollarDisasters = tool(
         ),
       state: z
         .string()
-        .regex(/^\s*[A-Za-z]{2}\s*$/)
+        .regex(
+          /^\s*[A-Za-z]{2}\s*$/,
+          'Use a two-letter US postal code such as "CA" for California.',
+        )
         .describe(
           'Two-letter US postal code (e.g. "CA", "TX", "PR") scoping the query to NCEI’s per-state export instead of the national one. Per-event rows then carry the national cost of each disaster that reached the state, not a state share; per-year rows carry a binned cost range instead of a point estimate. Optional.',
         )
@@ -140,7 +149,10 @@ export const noaaClimateGetBillionDollarDisasters = tool(
               'Latest year present in this archived export. The retired product covers no years after 2024.',
             ),
         })
-        .describe('The year span the export actually holds, read from its rows.'),
+        .optional()
+        .describe(
+          'Span of all rows before filtering or paging. Omitted only for the empty DC event export.',
+        ),
       costBasis: z
         .literal('national')
         .optional()
@@ -263,10 +275,17 @@ export const noaaClimateGetBillionDollarDisasters = tool(
       {
         reason: 'malformed_export',
         code: JsonRpcErrorCode.SerializationError,
-        when: 'The export downloaded but is not the expected table — no header row, no rows, missing columns, or no declared cost unit.',
+        when: 'The CSV lacks required columns, a recognized cost unit, or valid rows. Only the DC event export may be empty.',
         recovery:
           'The NCEI export changed shape; retry without a state scope, and report the file named in the error if the national export fails too.',
         thrownBy: 'service',
+      },
+      {
+        reason: 'service_unavailable',
+        code: JsonRpcErrorCode.ServiceUnavailable,
+        when: 'NCEI is unreachable, returns HTML or a server error other than HTTP 504, or the national export is unavailable.',
+        retryable: true,
+        recovery: 'Wait a moment and retry the same call when the NCEI archive is available.',
       },
     ],
 
@@ -311,9 +330,25 @@ export const noaaClimateGetBillionDollarDisasters = tool(
       const service = getBillionDollarDisastersService();
       const scope = input.state === undefined ? 'US' : input.state.trim().toUpperCase();
 
-      const result = input.summary
-        ? await service.searchSummaries(query, ctx)
-        : await service.searchEvents(query, ctx);
+      let result: DisasterEventsResult | DisasterSummaryResult;
+      try {
+        result = input.summary
+          ? await service.searchSummaries(query, ctx)
+          : await service.searchEvents(query, ctx);
+      } catch (error) {
+        if (!(error instanceof McpError) || upstreamOutageReason(error) !== 'service_unavailable')
+          throw error;
+        const data =
+          error.data?.retryable === false
+            ? {
+                ...error.data,
+                recovery: {
+                  hint: 'Do not retry the same call unchanged. Report the unavailable export and HTTP status to the server maintainer.',
+                },
+              }
+            : error.data;
+        throw ctx.fail('service_unavailable', error.message, data, { cause: error });
+      }
       const shown = 'summaries' in result ? result.summaries.length : result.disasters.length;
 
       ctx.enrich.total(result.totalCount);
@@ -343,7 +378,9 @@ export const noaaClimateGetBillionDollarDisasters = tool(
         scope,
         sourceFile: result.sourceFile,
         declaredCostUnit: result.declaredCostUnit,
-        coveredYears: { first: result.firstYear, last: result.lastYear },
+        ...(result.firstYear !== undefined && {
+          coveredYears: { first: result.firstYear, last: result.lastYear },
+        }),
         // Only the per-event rows carry a national figure under a state scope.
         // The per-year state export publishes that state's own binned range.
         ...(input.state !== undefined && !input.summary && { costBasis: 'national' as const }),
@@ -357,7 +394,9 @@ export const noaaClimateGetBillionDollarDisasters = tool(
     format(result) {
       const lines: string[] = [
         `**Scope:** ${result.scope} | **Mode:** ${result.mode} | **Source file:** ${result.sourceFile}`,
-        `**Coverage:** ${result.coveredYears.first}–${result.coveredYears.last} | **Costs below are whole US dollars,** converted from the ${result.declaredCostUnit} this export declares.`,
+        result.coveredYears
+          ? `**Coverage:** ${result.coveredYears.first}–${result.coveredYears.last} | **Costs below are whole US dollars,** converted from the ${result.declaredCostUnit} this export declares.`
+          : `**Declared cost unit:** ${result.declaredCostUnit}`,
       ];
 
       if (result.costBasis) {
@@ -420,13 +459,12 @@ function emptyNotice(
     minCostInUsd?: number | undefined;
     summary: boolean;
   },
-  result: {
-    sourceFile: string;
-    firstYear: number;
-    lastYear: number;
+  result: BillionDollarSource & {
     disasterTypesInFile?: string[] | undefined;
   },
 ): string {
+  if (result.firstYear === undefined)
+    return `NCEI’s archived ${result.sourceFile} contains no event rows, so it has no year span to report.`;
   const applied: string[] = [];
   if (input.startYear !== undefined) applied.push(`startYear=${input.startYear}`);
   if (input.endYear !== undefined) applied.push(`endYear=${input.endYear}`);

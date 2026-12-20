@@ -28,7 +28,7 @@ import {
   BillionDollarDisastersService,
   getBillionDollarDisastersService,
 } from '@/services/billion-dollar-disasters/billion-dollar-disasters-service.js';
-import { TIME_SERIES_US_CSV } from '../fixtures/billion-dollar-disasters.js';
+import { EVENTS_DC_CSV, TIME_SERIES_US_CSV } from '../fixtures/billion-dollar-disasters.js';
 
 const ONE_BILLION = 1_000_000_000;
 
@@ -136,6 +136,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
 });
@@ -395,21 +396,131 @@ describe('input validation', () => {
   });
 });
 
+describe('archive download contract', () => {
+  beforeEach(() => {
+    vi.mocked(getBillionDollarDisastersService).mockReturnValue(
+      new BillionDollarDisastersService(),
+    );
+  });
+
+  it('distinguishes an empty DC source from a filter miss on both surfaces', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(EVENTS_DC_CSV)),
+    );
+    const result = await runToolContract(billionDollarDisasters, {
+      state: ' dc ',
+      startYear: 2026,
+      minCostInUsd: 1,
+      offset: 200,
+      limit: 101,
+    });
+    expect(result.structuredContent).toMatchObject({
+      scope: 'DC',
+      sourceFile: 'events-DC.csv',
+      declaredCostUnit: 'millions of dollars',
+      costBasis: 'national',
+      totalCount: 0,
+      disasters: [],
+      notice: expect.stringContaining('no event rows'),
+    });
+    for (const key of ['coveredYears', 'truncated', 'exhausted'])
+      expect(result.structuredContent).not.toHaveProperty(key);
+    const text = result.content
+      .map((block) => (block.type === 'text' ? block.text : ''))
+      .join('\n');
+    for (const phrase of [
+      'no event rows',
+      'events-DC.csv',
+      'millions of dollars',
+      'national',
+      'retired',
+      'clamped',
+    ])
+      expect(text).toContain(phrase);
+    expect(text).not.toMatch(/Coverage:|matched|past the end|minCostInUsd|0–0/);
+  });
+
+  describe.each([false, true])('summary=%s', (summary) => {
+    it.each([
+      [404, undefined],
+      [404, ' us '],
+      [200, 'DC'],
+      [503, undefined],
+      ['network', undefined],
+      [501, undefined],
+    ] as const)('routes %s for %s without caching the failure', async (status, state) => {
+      vi.useFakeTimers();
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => {
+          if (status === 'network')
+            throw new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } });
+          return new Response('<!DOCTYPE html><html><title>Maintenance</title></html>', { status });
+        }),
+      );
+      const input = { summary, state };
+      const pending = contractFailure(billionDollarDisasters, input);
+      await vi.advanceTimersByTimeAsync(15_000);
+      const failure = await pending;
+      expect(failure.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
+      expect(failure.data.reason).toBe('service_unavailable');
+      expect(failure.data.retryable).toBe(status !== 501);
+      const guidance = status === 501 ? 'Do not retry' : 'retry the same';
+      expect(failure.data.recovery?.hint).toContain(guidance);
+      expect(failure.text).toContain(guidance);
+      expect(failure.text).toContain('service_unavailable');
+      expect(JSON.stringify(failure)).not.toContain('<html>');
+      expect(fetch).toHaveBeenCalledTimes(status === 503 || status === 'network' ? 4 : 1);
+      vi.mocked(fetch).mockResolvedValueOnce(new Response('broken csv'));
+      const malformed = await contractFailure(billionDollarDisasters, input);
+      expect(malformed.data.reason).toBe('malformed_export');
+      expect(malformed.text).toContain('malformed_export');
+    });
+
+    it.each([
+      [429, JsonRpcErrorCode.RateLimited],
+      [504, JsonRpcErrorCode.Timeout],
+    ])('keeps HTTP %i separate', async (status, code) => {
+      vi.useFakeTimers();
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response('', { status })),
+      );
+      const pending = contractFailure(billionDollarDisasters, { summary });
+      await vi.advanceTimersByTimeAsync(15_000);
+      const failure = await pending;
+      expect(failure.code).toBe(code);
+      expect(failure.data.reason).not.toBe('service_unavailable');
+      expect(failure.text).not.toContain('service_unavailable');
+    });
+  });
+});
+
 describe('declared error contract', () => {
   it('declares exactly the reasons the handler and service can emit', () => {
     expect(billionDollarDisasters.errors?.map((entry) => entry.reason).sort()).toEqual([
       'invalid_year_range',
       'malformed_export',
+      'service_unavailable',
       'unknown_state',
     ]);
   });
 
-  it('rejects a full state name at argument parsing on both surfaces', async () => {
-    const failure = await contractFailure(billionDollarDisasters, { state: 'California' });
+  it.each(['California', 'C1', '   ', ''])(
+    'explains rejected state %j on both surfaces',
+    async (state) => {
+      const failure = await contractFailure(billionDollarDisasters, { state });
+      expect(failure.data.reason).toBe('invalid_arguments');
+      expect(failure.data.issues).toMatchObject([{ pattern: '/^\\s*[A-Za-z]{2}\\s*$/' }]);
+      for (const surface of [failure.message, failure.text, failure.data.recovery?.hint]) {
+        expect(surface).toContain('two-letter US postal code such as "CA"');
+      }
 
-    expect(failure.code).toBe(JsonRpcErrorCode.InvalidParams);
-    expect(failure.text).toContain('state');
-  });
+      expect(failure.code).toBe(JsonRpcErrorCode.InvalidParams);
+      expect(failure.text).toContain('state');
+    },
+  );
 
   it('rejects a three-letter code before the handler', () => {
     expect(() => parse({ state: 'CAL' })).toThrow();
@@ -877,7 +988,7 @@ describe('boundaries', () => {
     async (summary) => {
       vi.stubGlobal(
         'fetch',
-        vi.fn(async () => new Response('No export', { status: 404 })),
+        vi.fn(async () => new Response('<html>No export</html>', { status: 404 })),
       );
       vi.mocked(getBillionDollarDisastersService).mockReturnValue(
         new BillionDollarDisastersService(),
