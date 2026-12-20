@@ -46,8 +46,9 @@
     "noaa_cdo_token": {
       "type": "string",
       "title": "NOAA CDO API Token",
-      "description": "Free API token from the NOAA CDO web service. Register at https://www.ncdc.noaa.gov/cdo-web/token.",
-      "required": true,
+      "description": "Optional free API token from the NOAA CDO web service (https://www.ncdc.noaa.gov/cdo-web/token). Only required for CDO tools and resources; daily summaries, 1991–2020 climate normals, Storm Events, and Billion-Dollar Disasters need no token.",
+      "required": false,
+      "default": "",
       "sensitive": true
     }
   }

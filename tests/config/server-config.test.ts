@@ -3,6 +3,8 @@
  * @module tests/config/server-config.test
  */
 
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
@@ -153,4 +155,97 @@ describe('NOAA_CLAMP_LIMITS', () => {
       }
     },
   );
+});
+
+describe('NOAA_CDO_TOKEN lazy config and optional install manifests (#74)', () => {
+  it.each([
+    undefined,
+    '',
+    '   ',
+    '\u0024{user_config.noaa_cdo_token}',
+    '\u0024{user_config.NOAA_CDO_TOKEN}',
+  ])(
+    'rejects missing or placeholder token %j with -32008 while keyless config reads succeed',
+    async (value) => {
+      vi.resetModules();
+      vi.stubEnv('NOAA_CDO_TOKEN', value);
+      const { dataframeDropEnabled, getPaginationConfig, getServerConfig } = await import(
+        '@/config/server-config.js'
+      );
+
+      expect(getPaginationConfig()).toEqual({ clampLimits: true });
+      expect(dataframeDropEnabled()).toBe(false);
+      try {
+        getServerConfig();
+        throw new Error('Expected configuration rejection');
+      } catch (error) {
+        expect(error).toMatchObject({ code: JsonRpcErrorCode.ConfigurationError });
+        expect(String(error)).toContain('NOAA_CDO_TOKEN');
+      }
+    },
+  );
+
+  it('loads NOAA_CDO_TOKEN when configured', async () => {
+    vi.resetModules();
+    vi.stubEnv('NOAA_CDO_TOKEN', 'test-cdo-token-value');
+    const { getServerConfig } = await import('@/config/server-config.js');
+    expect(getServerConfig()).toEqual({ token: 'test-cdo-token-value', clampLimits: true });
+  });
+
+  it('declares NOAA_CDO_TOKEN optional with CDO-only scope across manifest.json, plugin.json, and server.json', () => {
+    const root = resolve(import.meta.dirname, '../..');
+    const manifest = JSON.parse(readFileSync(resolve(root, 'manifest.json'), 'utf8')) as {
+      server: { mcp_config: { env: Record<string, string> } };
+      user_config: Record<string, Record<string, unknown>>;
+    };
+    const claudePlugin = JSON.parse(
+      readFileSync(resolve(root, '.claude-plugin/plugin.json'), 'utf8'),
+    ) as {
+      userConfig: Record<string, Record<string, unknown>>;
+      mcpServers: Record<string, { env: Record<string, string> }>;
+    };
+    const serverJson = JSON.parse(readFileSync(resolve(root, 'server.json'), 'utf8')) as {
+      packages: Array<{
+        transport: { type: string };
+        environmentVariables: Array<Record<string, unknown>>;
+      }>;
+    };
+
+    const mcpbToken = manifest.user_config.noaa_cdo_token!;
+    expect(mcpbToken.required).toBe(false);
+    expect(mcpbToken.default).toBe('');
+    expect(mcpbToken.sensitive).toBe(true);
+    expect(manifest.server.mcp_config.env.NOAA_CDO_TOKEN).toBe(
+      '\u0024{user_config.noaa_cdo_token}',
+    );
+
+    const pluginToken = claudePlugin.userConfig.NOAA_CDO_TOKEN!;
+    expect(pluginToken.required).toBe(false);
+    expect(pluginToken.default).toBe('');
+    expect(pluginToken.sensitive).toBe(true);
+    expect(claudePlugin.mcpServers['noaa-climate-mcp-server']?.env.NOAA_CDO_TOKEN).toBe(
+      '\u0024{user_config.NOAA_CDO_TOKEN}',
+    );
+
+    const serverTokens = serverJson.packages.map((pkg) =>
+      pkg.environmentVariables.find((entry) => entry.name === 'NOAA_CDO_TOKEN'),
+    );
+    expect(serverTokens).toHaveLength(2);
+    for (const tokenEntry of serverTokens) {
+      expect(tokenEntry?.isRequired).toBe(false);
+    }
+
+    const descriptions = [
+      String(mcpbToken.description ?? ''),
+      String(pluginToken.description ?? ''),
+      ...serverTokens.map((entry) => String(entry?.description ?? '')),
+    ];
+    for (const description of descriptions) {
+      expect(description).toContain('CDO');
+      expect(description).toContain('daily summaries');
+      expect(description).toContain('1991–2020');
+      expect(description).toContain('Storm Events');
+      expect(description).toContain('Billion-Dollar Disasters');
+    }
+  });
 });

@@ -47,9 +47,9 @@
         },
         {
           "name": "NOAA_CDO_TOKEN",
-          "description": "NOAA CDO API token. Obtain free at https://www.ncdc.noaa.gov/cdo-web/token.",
+          "description": "Optional NOAA CDO API token (free at https://www.ncdc.noaa.gov/cdo-web/token). Only required for CDO tools and resources; daily summaries, 1991–2020 climate normals, Storm Events, and Billion-Dollar Disasters need no token.",
           "format": "string",
-          "isRequired": true
+          "isRequired": false
         },
         {
           "name": "MCP_LOG_LEVEL",
@@ -102,9 +102,9 @@
         },
         {
           "name": "NOAA_CDO_TOKEN",
-          "description": "NOAA CDO API token. Obtain free at https://www.ncdc.noaa.gov/cdo-web/token.",
+          "description": "Optional NOAA CDO API token (free at https://www.ncdc.noaa.gov/cdo-web/token). Only required for CDO tools and resources; daily summaries, 1991–2020 climate normals, Storm Events, and Billion-Dollar Disasters need no token.",
           "format": "string",
-          "isRequired": true
+          "isRequired": false
         },
         {
           "name": "MCP_HTTP_HOST",
