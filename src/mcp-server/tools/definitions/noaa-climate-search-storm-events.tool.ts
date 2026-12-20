@@ -12,6 +12,7 @@ import {
   pageLimitSchema,
   searchTextFilter,
 } from '@/mcp-server/tools/definitions/shared/validation.js';
+import { foldLabel } from '@/services/fold-label.js';
 import { getStormEventsService } from '@/services/storm-events/storm-events-service.js';
 import type { StormEventsSearchResult } from '@/services/storm-events/types.js';
 
@@ -54,19 +55,19 @@ const damageSchema = z
  * catch, so the reverse direction carries the plurals and trailing words.
  */
 function suggest(candidates: string[], needle: string): string[] {
-  const lowered = needle.trim().toLowerCase();
+  const key = foldLabel(needle).trim();
   return candidates
     .filter((c) => {
-      const candidate = c.toLowerCase();
-      return candidate.includes(lowered) || lowered.includes(candidate);
+      const candidate = foldLabel(c).trim();
+      return candidate.includes(key) || key.includes(candidate);
     })
     .slice(0, NOTICE_SUGGESTION_LIMIT);
 }
 
 /** Whether a value set already carries the caller's value, matched as the service matches it. */
 function carriesValue(values: string[], needle: string): boolean {
-  const lowered = needle.trim().toLowerCase();
-  return values.some((value) => value.toLowerCase() === lowered);
+  const key = foldLabel(needle).trim();
+  return values.some((value) => foldLabel(value).trim() === key);
 }
 
 export const noaaClimateSearchStormEvents = tool('noaa_climate_search_storm_events', {
@@ -91,7 +92,7 @@ export const noaaClimateSearchStormEvents = tool('noaa_climate_search_storm_even
         'Calendar year to search (1950 through the current partial year). Required — NCEI publishes one file per year, so an unscoped search would download every year back to 1950.',
       ),
     state: identifierFilter(
-      'Filter to this state or territory, written as the full name NCEI uses (e.g. "FLORIDA", "PUERTO RICO"), matched case-insensitively. Postal codes like "FL" match nothing. Optional.',
+      'Full state or territory name (e.g. "FLORIDA", "PUERTO RICO"). Exact match ignoring case, accents, quote and dash variants, and extra whitespace. Postal codes like "FL" match nothing. Optional.',
     ).optional(),
     countyFips: z
       .string()
@@ -104,7 +105,7 @@ export const noaaClimateSearchStormEvents = tool('noaa_climate_search_storm_even
         'Filter to one county by its five-digit Census FIPS code, state then county (e.g. "53043" for Lincoln County, WA), or by a returned cdoLocationId ("FIPS:53043"). Surrounding whitespace is trimmed; leading zeros are significant. Matches exactly the events whose cdoLocationId it names, so county rows outside Alaska and the territories only: an event NCEI filed under a forecast or marine zone never matches. Optional.',
       ),
     eventType: searchTextFilter(
-      'Filter to this NWS event type, matched case-insensitively against the exact label (e.g. "Tornado", "Hail", "Flash Flood", "Hurricane (Typhoon)"). A miss returns the labels present in that year. Optional.',
+      'Exact NWS label (e.g. "Tornado", "Hail", "Flash Flood", "Hurricane (Typhoon)") ignoring case, accents, quote and dash variants, and extra whitespace. A miss suggests labels present in that year. Optional.',
     ).optional(),
     month: z
       .number()
@@ -395,6 +396,12 @@ export const noaaClimateSearchStormEvents = tool('noaa_climate_search_storm_even
 
   errors: [
     {
+      reason: 'validation_error',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'state or eventType is blank after normalization.',
+      recovery: 'Supply a full state name or event label, or omit the blank filter.',
+    },
+    {
       reason: 'invalid_tornado_filter',
       code: JsonRpcErrorCode.ValidationError,
       when: 'minTorFScale is combined with an explicit non-Tornado eventType.',
@@ -435,11 +442,13 @@ export const noaaClimateSearchStormEvents = tool('noaa_climate_search_storm_even
   ],
 
   async handler(input, ctx) {
-    if (
-      input.minTorFScale !== undefined &&
-      input.eventType !== undefined &&
-      input.eventType.trim().toLowerCase() !== 'tornado'
-    ) {
+    const eventType = input.eventType === undefined ? undefined : foldLabel(input.eventType).trim();
+    if (eventType === '')
+      throw ctx.fail('validation_error', 'eventType is blank after normalization.');
+    if (input.state !== undefined && !foldLabel(input.state).trim()) {
+      throw ctx.fail('validation_error', 'state is blank after normalization.');
+    }
+    if (input.minTorFScale !== undefined && eventType !== undefined && eventType !== 'tornado') {
       throw ctx.fail(
         'invalid_tornado_filter',
         'minTorFScale requires Tornado or an omitted eventType.',
@@ -619,7 +628,10 @@ export const noaaClimateSearchStormEvents = tool('noaa_climate_search_storm_even
 
 /** Preserve source punctuation as literal CommonMark text and each source line break. */
 function literalNarrative(text: string): string {
-  return text.replace(/[!-/:-@[-`{-~\r\n]/g, (character) => {
+  return text.replace(/[!-/:-@[-`{-~\r\n]|(?<=\n)[ \t]/g, (character) => {
+    // Markdown strips indentation after a line break unless its first character is encoded.
+    if (character === ' ') return '&#32;';
+    if (character === '\t') return '&#9;';
     if (character === '\n') return '<br>\n';
     // CommonMark normalizes literal carriage returns before parsing.
     if (character === '\r') return '&#13;';
@@ -696,7 +708,7 @@ function emptyNotice(
 
   if (input.state && stateMissing) {
     const near = suggest(result.statesInYear, input.state);
-    if (/^[a-z]{2}$/i.test(input.state.trim())) {
+    if (/^[a-z]{2}$/.test(foldLabel(input.state).trim())) {
       parts.push(
         `state takes the full name NCEI writes, not a postal code — "WA" is "WASHINGTON", "FL" is "FLORIDA".`,
       );

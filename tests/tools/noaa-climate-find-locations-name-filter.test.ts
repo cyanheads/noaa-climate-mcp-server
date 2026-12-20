@@ -73,6 +73,107 @@ beforeEach(() => {
 });
 
 describe('nameContains — matching', () => {
+  it.each([
+    ['Doña Ana', 'Dona Ana County, NM'],
+    ['San José', 'San Jose, CA US'],
+    ['San Jose\u0301', 'San Jose, CA US'],
+    ['St. Mary’s', "St. Mary's County, MD"],
+    ['san  jose', 'Sán\u00a0 José, CA US'],
+  ])('preserves the spelling of %j and the matched label', async (nameContains, name) => {
+    const impl = installCategory(1);
+    impl.mockResolvedValueOnce({
+      results: [{ id: '1', name, datacoverage: 1 }],
+      metadata: { resultset: { count: 1, limit: 1000, offset: 1 } },
+    });
+    const response = await runToolContract(noaaClimateFindLocations, {
+      locationCategoryId: 'CITY',
+      nameContains,
+    });
+    expect(response.structuredContent).toMatchObject({
+      appliedNameFilter: nameContains,
+      results: [{ name }],
+      totalCount: 1,
+    });
+    expect(firstText(response.content)).toContain(nameContains);
+    expect(firstText(response.content)).toContain(name);
+  });
+
+  it('filters across all four pages before slicing the matches', async () => {
+    const impl = installCategory(4000);
+    for (const [offset, id] of [
+      'CITY:US530018',
+      'CITY:US000002',
+      'CITY:US000003',
+      undefined,
+    ].entries()) {
+      const response = await runToolContract(noaaClimateFindLocations, {
+        locationCategoryId: 'CITY',
+        nameContains: 'Séattle',
+        limit: 1,
+        offset,
+      });
+      expect(response.structuredContent).toMatchObject({
+        totalCount: 3,
+        results: id ? [{ id }] : [],
+        ...(!id && { exhausted: true }),
+      });
+      expect(firstText(response.content)).toContain(id ?? 'No records');
+    }
+    expect(impl).toHaveBeenCalledTimes(16);
+  });
+
+  it('rejects a folded blank before enumeration', async () => {
+    const impl = installCategory(1);
+    const failure = await contractFailure(noaaClimateFindLocations, {
+      nameContains: ' \u0301 ',
+      locationCategoryId: 'CITY',
+    });
+    expect(failure.data.reason).toBe('validation_error');
+    expect(failure.data.recovery?.hint).toContain('nameContains');
+    expect(failure.text).toContain(failure.data.recovery?.hint);
+    expect(impl).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['san', 1],
+    [' san ', 0],
+    ['St Marys', 0],
+  ] as const)(
+    'keeps substring boundaries and punctuation for %j',
+    async (nameContains, totalCount) => {
+      const impl = installCategory(2);
+      impl.mockResolvedValueOnce({
+        results: [
+          { id: '1', name: 'San Jose, CA US', datacoverage: 1 },
+          { id: '2', name: "St. Mary's County, MD", datacoverage: 1 },
+        ],
+        metadata: { resultset: { count: 2, limit: 1000, offset: 1 } },
+      });
+      const result = await runToolContract(noaaClimateFindLocations, {
+        locationCategoryId: 'CITY',
+        nameContains,
+      });
+      expect(result.structuredContent).toMatchObject({
+        appliedNameFilter: nameContains,
+        totalCount,
+      });
+      expect(firstText(result.content)).toContain(nameContains);
+    },
+  );
+
+  it('points to category discovery when enumeration itself returned nothing', async () => {
+    installCategory(0);
+    const response = await runToolContract(noaaClimateFindLocations, {
+      locationCategoryId: 'UNKNOWN',
+      nameContains: 'San',
+    });
+    expect(response.structuredContent).toMatchObject({
+      totalCount: 0,
+      notice: expect.stringContaining('noaa_climate_list_location_categories'),
+    });
+    expect(JSON.stringify(response.content)).toContain('noaa_climate_list_location_categories');
+  });
+
   it('returns every substring match across the full enumeration, not just the first page', async () => {
     const impl = installCategory(CITY_COUNT);
     const ctx = createMockContext({ errors: noaaClimateFindLocations.errors });

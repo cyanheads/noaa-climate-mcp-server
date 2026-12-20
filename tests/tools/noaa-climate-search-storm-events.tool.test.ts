@@ -128,6 +128,29 @@ async function run(input: unknown) {
 }
 
 describe('noaaClimateSearchStormEvents — input contract', () => {
+  it.each(['eventType', 'state'])('rejects a folded blank %s before fetching', async (field) => {
+    const failure = await contractFailure(noaaClimateSearchStormEvents, {
+      year: 2024,
+      [field]: ' \u0301 ',
+      minTorFScale: 1,
+    });
+    expect(failure.data.reason).toBe('validation_error');
+    expect(failure.text).toContain(field);
+    expect(failure.text).toContain(failure.data.recovery?.hint);
+    expect(search).not.toHaveBeenCalled();
+  });
+
+  it('accepts an accented tornado filter with a minimum grade', async () => {
+    mockSearch(searchResult({ events: [tornado], totalCount: 1 }));
+    const response = await runToolContract(noaaClimateSearchStormEvents, {
+      year: 2024,
+      eventType: ' Tórnado ',
+      minTorFScale: 2,
+    });
+    expect(response.structuredContent).toMatchObject({ events: [{ eventType: 'Tornado' }] });
+    expect(firstText(response.content)).toContain('Tornado — TEXAS');
+  });
+
   it('advertises an optional integer tornado rating threshold from 0 to 5', () => {
     const schema = z.toJSONSchema(noaaClimateSearchStormEvents.input);
     expect(schema.properties?.minTorFScale).toMatchObject({
@@ -726,6 +749,38 @@ describe('noaaClimateSearchStormEvents — enrichment', () => {
 });
 
 describe('noaaClimateSearchStormEvents — empty-result guidance', () => {
+  it.each([
+    ['Flash  Flood', 'Nórth  Carolina', 'occur in 2024'],
+    ['Flash  Flóoding', 'NORTH CAROLINA', 'did you mean: Flásh Flood'],
+    ['Flash Flood', 'north  cár', 'Did you mean: NORTH CAROLÍNA'],
+  ])('folds membership and suggestions for %s and %s', async (eventType, state, expected) => {
+    mockSearch(
+      searchResult({
+        events: [],
+        totalCount: 0,
+        statesInYear: ['NORTH CAROLÍNA'],
+        eventTypesInYear: ['Flásh Flood'],
+      }),
+    );
+    const response = await runToolContract(noaaClimateSearchStormEvents, {
+      year: 2024,
+      month: 1,
+      state,
+      eventType,
+    });
+    const text = response.content
+      .map((block) => (block.type === 'text' ? block.text : ''))
+      .join('\n');
+    for (const fragment of [eventType, state, expected]) {
+      expect(response.structuredContent).toHaveProperty(
+        'notice',
+        expect.stringContaining(fragment),
+      );
+      expect(text).toContain(fragment);
+    }
+    if (expected === 'occur in 2024') expect(text).not.toMatch(/did you mean/i);
+  });
+
   it('echoes the applied filters', async () => {
     mockSearch(searchResult({ events: [], totalCount: 0 }));
     const { ctx } = await run({ year: 2024, state: 'WYOMING', month: 3 });
@@ -1000,6 +1055,7 @@ describe('noaaClimateSearchStormEvents — format()', () => {
     '*stars* _under_ `code` \\slash [label](https://example.test) <angle> &amp; &#42;',
     'first\nsecond\n\n\n# heading\n  indented\n    four space code\n\tcode\n> quote\n- list\n1. item',
     'first\r\nsecond\rlast',
+    'literal &#32; and &#9;\n  two spaces\n\tone tab\n \tmixed',
   ])('renders literal event and episode narratives through CommonMark: %j', async (narrative) => {
     mockSearch(
       searchResult({
@@ -1014,10 +1070,13 @@ describe('noaaClimateSearchStormEvents — format()', () => {
     expect(result.events[0]?.eventNarrative).toBe(narrative);
     expect(result.episodeNarratives).toEqual([{ ref: 'n1', text: narrative }]);
     expect(result.events.map((event) => event.episodeNarrativeRef)).toEqual(['n1', 'n1']);
-    const html = marked.parse(firstText(noaaClimateSearchStormEvents.format!(result)), {
-      gfm: false,
-      async: false,
-    });
+    const html = marked
+      .parse(firstText(noaaClimateSearchStormEvents.format!(result)), {
+        gfm: false,
+        async: false,
+      })
+      .replaceAll('&#32;', ' ')
+      .replaceAll('&#9;', '\t');
     const expected = narrative
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
@@ -1145,6 +1204,7 @@ describe('noaaClimateSearchStormEvents — error contract', () => {
       'invalid_tornado_filter',
       'malformed_export',
       'service_unavailable',
+      'validation_error',
       'year_unavailable',
     ]);
   });

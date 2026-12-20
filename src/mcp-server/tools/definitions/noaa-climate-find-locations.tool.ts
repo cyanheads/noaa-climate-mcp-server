@@ -19,6 +19,7 @@ import {
 import { getCdoService } from '@/services/cdo/cdo-service.js';
 import { resolveCollectionTotal } from '@/services/cdo/pagination.js';
 import type { CdoLocation } from '@/services/cdo/types.js';
+import { foldLabel } from '@/services/fold-label.js';
 
 /** Page size used to enumerate a category before applying `nameContains`. */
 const ENUMERATION_PAGE_SIZE = 1000;
@@ -57,7 +58,7 @@ export const noaaClimateFindLocations = tool('noaa_climate_find_locations', {
       'Category filter. Use ST for states (51 entries), CNTY for counties, CITY for cities (large set — thousands of entries), CNTRY for countries, ZIP for zip codes, US_TERR for US territories, CLIM_REG for NOAA climate regions, CLIM_DIV for climate divisions, HYD_ACC/HYD_CAT/HYD_REG/HYD_SUB for hydrological categories. Call noaa_climate_list_location_categories when you do not know which category to use — it returns the authoritative set. Optional — omit to return all location types.',
     ).optional(),
     nameContains: searchTextFilter(
-      `Case-insensitive substring match on the location name. The CDO API has no name parameter, so this server applies the match itself, across the whole category rather than one page — which bounds it to a category holding at most ${MAX_ENUMERABLE_CATEGORY} locations. Requires locationCategoryId; adding datasetId or datacategoryId narrows a category that is otherwise too large. Example: locationCategoryId="CITY" with nameContains="seattle". Optional.`,
+      `Substring of the location name, ignoring case, accents, curly versus straight quotes, dash variants and repeated whitespace. Leading and trailing spaces matter. Requires locationCategoryId. Matches across the whole category before paging, up to ${MAX_ENUMERABLE_CATEGORY} locations. Narrow larger categories with datasetId or datacategoryId. Example: locationCategoryId="CITY" with nameContains="San José". Optional.`,
     ).optional(),
     datasetId: identifierFilter(
       'Filter to locations covered by this dataset (e.g., "GHCND"). Optional.',
@@ -188,7 +189,7 @@ export const noaaClimateFindLocations = tool('noaa_climate_find_locations', {
     {
       reason: 'validation_error',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'startDate is after endDate, or a filter parameter is not recognized by NOAA CDO (e.g., unknown datacategoryId or datasetId).',
+      when: 'nameContains is blank after normalization, startDate is after endDate, or NOAA CDO rejects a filter parameter.',
       recovery:
         'Verify filter IDs — use noaa_climate_list_data_categories to list valid datacategoryId values and noaa_climate_list_datasets to list valid datasetId values.',
     },
@@ -285,6 +286,12 @@ export const noaaClimateFindLocations = tool('noaa_climate_find_locations', {
     });
 
     if (input.nameContains !== undefined) {
+      const needle = foldLabel(input.nameContains);
+      if (!needle.trim()) {
+        throw ctx.fail('validation_error', 'nameContains is blank after normalization.', {
+          recovery: { hint: 'Supply a name fragment or omit nameContains.' },
+        });
+      }
       // Cross-field rules live here rather than in a schema .refine(): input
       // parsing runs before ctx exists, so a schema-level rejection arrives as a
       // bare InvalidParams and cannot carry the declared recovery hint.
@@ -320,8 +327,7 @@ export const noaaClimateFindLocations = tool('noaa_climate_find_locations', {
         all.push(...batch);
       }
 
-      const needle = input.nameContains.toLowerCase();
-      const filtered = all.filter((loc) => loc.name.toLowerCase().includes(needle));
+      const filtered = all.filter((loc) => foldLabel(loc.name).includes(needle));
       const filteredCount = filtered.length;
       const page = filtered.slice(input.offset, input.offset + limit).map(toOutput);
 
@@ -331,6 +337,10 @@ export const noaaClimateFindLocations = tool('noaa_climate_find_locations', {
         ctx.enrich({ exhausted: true });
         notices.push(
           `Page is empty because offset ${input.offset} is past the end of ${filteredCount} locations matching nameContains="${input.nameContains}". Lower offset or reset it to 0.`,
+        );
+      } else if (categoryCount === 0) {
+        notices.push(
+          `CDO returned no locations for category "${input.locationCategoryId}" before applying nameContains="${input.nameContains}". Check the category with noaa_climate_list_location_categories or relax other filters.`,
         );
       } else if (filteredCount === 0) {
         notices.push(

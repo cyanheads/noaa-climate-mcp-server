@@ -18,6 +18,7 @@ vi.mock('@cyanheads/mcp-ts-core/utils', async (importOriginal) => {
 });
 
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
+import { CsvStreamReader } from '@/services/csv/csv-stream-reader.js';
 import { StormEventsService } from '@/services/storm-events/storm-events-service.js';
 
 const BASE = 'https://mock-ncei.test/csvfiles/';
@@ -159,6 +160,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
@@ -230,6 +232,65 @@ describe('StormEventsService — filename discovery', () => {
 });
 
 describe('StormEventsService — parsing the gzip bundle', () => {
+  it.each(['mid-scan', 'pending read', 'read error'])(
+    'cancels a %s without flushing, reporting completion or discarding valid bytes',
+    async (phase) => {
+      const controller = new AbortController();
+      const reason = new Error('stop scan');
+      const cancel = vi.fn();
+      const end = vi.spyOn(CsvStreamReader.prototype, 'end');
+      const ctx = createMockContext({ signal: controller.signal });
+      const debug = vi.spyOn(ctx.log, 'debug');
+      const service = new StormEventsService(BASE);
+      const query = { ...baseQuery, year: 2024 };
+      const chunks = [HEADER, ROWS[0], ROWS[1], ROWS[2]];
+      const decoded = new ReadableStream<string>(
+        {
+          pull(stream) {
+            if (chunks.length) {
+              stream.enqueue(`${chunks.shift()}\n`);
+              return;
+            }
+            if (phase === 'read error') stream.error(new Error('decoder failed'));
+            controller.abort(reason);
+            if (phase !== 'read error' && !cancel.mock.calls.length) stream.close();
+          },
+          cancel,
+        },
+        { highWaterMark: 0 },
+      );
+      vi.stubGlobal(
+        'TextDecoderStream',
+        class {
+          readable = decoded;
+          writable = new WritableStream();
+        },
+      );
+      if (phase === 'mid-scan') {
+        const push = CsvStreamReader.prototype.push;
+        vi.spyOn(CsvStreamReader.prototype, 'push').mockImplementation(function (
+          this: CsvStreamReader,
+          text,
+        ) {
+          const rows = push.call(this, text);
+          if (chunks.length === 1) controller.abort(reason);
+          return rows;
+        });
+      }
+      await expect(service.search(query, ctx)).rejects.toBe(reason);
+      expect(decoded.locked).toBe(false);
+      if (phase !== 'read error') expect(cancel).toHaveBeenCalledWith(reason);
+      expect(end).not.toHaveBeenCalled();
+      expect(debug).not.toHaveBeenCalledWith('Storm Events scan complete', expect.anything());
+      vi.unstubAllGlobals();
+      vi.stubGlobal('fetch', vi.fn());
+      await expect(service.search(query, createMockContext())).resolves.toMatchObject({
+        totalCount: 7,
+      });
+      expect(fetch).not.toHaveBeenCalled();
+    },
+  );
+
   it('decompresses the response body explicitly and parses every row', async () => {
     const service = new StormEventsService(BASE);
     const result = await service.search({ ...baseQuery, year: 2024 }, createMockContext());
@@ -416,6 +477,44 @@ describe('StormEventsService — damage values', () => {
 });
 
 describe('StormEventsService — filtering', () => {
+  it('matches folded labels before totals and pagination while preserving original cells', async () => {
+    const rows = [
+      '1,Flash Flood,NORTH CAROLINA,raw,202405,',
+      '2,Flásh  Flood,NÓRTH CAROLINA,raw,202405,',
+      '3,Flash Flooding,NORTH CAROLINA,raw,202405,',
+      '4,Tornádo,NORTH CAROLINA,raw,202405,,EF3',
+    ];
+    routeFetch({
+      [`${BASE}StormEvents_details-ftp_v1.0_d2024_c20260728.csv.gz`]: () =>
+        gzipResponse(
+          `EVENT_ID,EVENT_TYPE,STATE,BEGIN_DATE_TIME,BEGIN_YEARMONTH,DAMAGE_PROPERTY,TOR_F_SCALE\n${rows.join('\n')}`,
+        ),
+    });
+    const service = new StormEventsService(BASE);
+    const query = {
+      year: 2024,
+      state: ' North  Carolina ',
+      eventType: 'Flash  Flood',
+      limit: 1,
+      offset: 0,
+    };
+    for (const [offset, id] of ['1', '2', undefined].entries()) {
+      const result = await service.search({ ...query, offset }, createMockContext());
+      expect(result.totalCount).toBe(2);
+      expect(result.events.map((event) => event.eventId)).toEqual(id ? [id] : []);
+      if (offset === 1)
+        expect(result.events[0]).toMatchObject({
+          eventType: 'Flásh  Flood',
+          state: 'NÓRTH CAROLINA',
+        });
+    }
+    const rated = await service.search(
+      { ...query, eventType: 'Tornado', minTorFScale: 3 },
+      createMockContext(),
+    );
+    expect(rated.events).toMatchObject([{ eventType: 'Tornádo' }]);
+  });
+
   function serveRatings() {
     const header =
       'EVENT_ID,EVENT_TYPE,STATE,BEGIN_DATE_TIME,TOR_F_SCALE,DAMAGE_PROPERTY,BEGIN_YEARMONTH';

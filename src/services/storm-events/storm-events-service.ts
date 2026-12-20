@@ -15,6 +15,7 @@ import {
 } from '@cyanheads/mcp-ts-core/errors';
 import { fetchWithTimeout, requestContextService, withRetry } from '@cyanheads/mcp-ts-core/utils';
 import { CsvStreamReader } from '@/services/csv/csv-stream-reader.js';
+import { foldLabel } from '@/services/fold-label.js';
 import { explainUpstreamFailure } from '@/services/upstream-failure.js';
 import { parseDamageEstimate } from './damage.js';
 import type { StormEvent, StormEventsQuery, StormEventsSearchResult } from './types.js';
@@ -178,17 +179,20 @@ export class StormEventsService {
    * retained set never exceeds `limit` regardless of how many rows match.
    */
   async search(query: StormEventsQuery, ctx: Context): Promise<StormEventsSearchResult> {
+    ctx.signal.throwIfAborted();
     const bundle = await this.loadYearBundle(query.year, ctx);
     const sourceFile = bundle.sourceFile;
 
-    const stateNeedle = query.state?.trim().toLowerCase();
-    const eventTypeNeedle = query.eventType?.trim().toLowerCase();
+    const stateNeedle = query.state === undefined ? undefined : foldLabel(query.state).trim();
+    const eventTypeNeedle =
+      query.eventType === undefined ? undefined : foldLabel(query.eventType).trim();
     const episodeNeedle = query.episodeId?.trim();
     const countyNeedle = query.countyFips === undefined ? undefined : `FIPS:${query.countyFips}`;
 
     const events: StormEvent[] = [];
-    const eventTypesInYear = new Set<string>();
-    const statesInYear = new Set<string>();
+    // Keep original spellings for suggestions, folding each distinct label only once per scan.
+    const eventTypesInYear = new Map<string, string>();
+    const statesInYear = new Map<string, string>();
     let columns: Map<string, number> | undefined;
     let scannedRowCount = 0;
     let totalCount = 0;
@@ -207,12 +211,11 @@ export class StormEventsService {
       const cell = (name: string) => record[index.get(name) ?? -1] ?? '';
 
       const eventType = cell('EVENT_TYPE');
-      const eventTypeLabel = eventType.toLowerCase();
       const state = cell('STATE');
-      if (eventType) eventTypesInYear.add(eventType);
-      if (state) statesInYear.add(state);
+      const eventTypeLabel = indexLabel(eventTypesInYear, eventType);
+      const stateLabel = indexLabel(statesInYear, state);
 
-      if (stateNeedle !== undefined && state.toLowerCase() !== stateNeedle) return;
+      if (stateNeedle !== undefined && stateLabel !== stateNeedle) return;
       if (eventTypeNeedle !== undefined && eventTypeLabel !== eventTypeNeedle) return;
       if (episodeNeedle && cell('EPISODE_ID') !== episodeNeedle) return;
       // Ahead of the damage block, so excludedUnknownDamage counts only this county.
@@ -254,6 +257,7 @@ export class StormEventsService {
       }
     });
 
+    ctx.signal.throwIfAborted();
     if (!columns) {
       throw serializationError(`Storm Events file ${sourceFile} contained no rows.`, {
         reason: 'malformed_export',
@@ -274,8 +278,8 @@ export class StormEventsService {
       scannedRowCount,
       sourceFile,
       excludedUnknownDamage,
-      eventTypesInYear: [...eventTypesInYear].sort(),
-      statesInYear: [...statesInYear].sort(),
+      eventTypesInYear: [...eventTypesInYear.keys()].sort(),
+      statesInYear: [...statesInYear.keys()].sort(),
     };
   }
 
@@ -438,6 +442,8 @@ export class StormEventsService {
     ctx: Context,
     onRecord: (record: string[]) => void,
   ): Promise<void> {
+    const { signal } = ctx;
+    signal.throwIfAborted();
     const reader = new Blob([bundle.bytes])
       .stream()
       .pipeThrough(new DecompressionStream('gzip'))
@@ -445,12 +451,21 @@ export class StormEventsService {
       .getReader();
 
     const csv = new CsvStreamReader();
+    // Cancel a pending read immediately. An already errored stream can reject
+    // cancel() too, but the caller's reason takes precedence over both errors.
+    let cleanup: Promise<unknown> | undefined;
+    const cancel = () => {
+      cleanup = Promise.allSettled([reader.cancel(signal.reason)]);
+    };
+    signal.addEventListener('abort', cancel, { once: true });
     try {
       for (;;) {
+        signal.throwIfAborted();
         let chunk: Awaited<ReturnType<typeof reader.read>>;
         try {
           chunk = await reader.read();
         } catch (cause) {
+          signal.throwIfAborted();
           this.years.delete(bundle.year);
           throw serviceUnavailable(
             `The NCEI Storm Events bundle for ${bundle.year} did not decompress — the download was truncated, or the server returned something other than the gzip file. The copy that failed has been discarded.`,
@@ -458,14 +473,16 @@ export class StormEventsService {
             { cause },
           );
         }
+        signal.throwIfAborted();
         if (chunk.done) break;
-        if (ctx.signal.aborted) break;
         for (const record of csv.push(chunk.value)) onRecord(record);
       }
+      for (const record of csv.end()) onRecord(record);
     } finally {
+      signal.removeEventListener('abort', cancel);
       reader.releaseLock();
+      if (cleanup) await cleanup;
     }
-    for (const record of csv.end()) onRecord(record);
   }
 
   private retryContext(operation: string, ctx: Context) {
@@ -474,6 +491,15 @@ export class StormEventsService {
       parentContext: ctx,
     });
   }
+}
+
+/** Index a nonblank source label and return its exact-match key. */
+function indexLabel(labels: Map<string, string>, label: string): string {
+  const existing = labels.get(label);
+  if (existing !== undefined) return existing;
+  const key = foldLabel(label).trim();
+  if (key) labels.set(label, key);
+  return key;
 }
 
 /** Map header names to column positions, failing loudly if the export changed shape. */
