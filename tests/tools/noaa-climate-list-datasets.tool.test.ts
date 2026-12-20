@@ -44,16 +44,38 @@ beforeEach(() => {
 });
 
 describe('noaaClimateListDatasets', () => {
-  it('rejects reversed times on one day before fetching the catalog', async () => {
+  it.each([
+    ['2024-12-31T12:00:00.001', '2024-12-31T12:00:00'],
+    ['2024-12-31T12:00:00.0002', '2024-12-31T12:00:00.0001'],
+    ['2024-12-31T12:00:00.0001', '2024-12-31T12:00:00'],
+    ['2024-12-31T00:00:00.0001', '2024-12-31'],
+    ['2024-12-31T12:00:00.000000002', '2024-12-31T12:00:00.000000001'],
+  ])('rejects reversed %s through %s before fetching the catalog', async (startDate, endDate) => {
     const result = await runToolContract(noaaClimateListDatasets, {
-      startDate: '2024-12-31T12:00:00.001',
-      endDate: '2024-12-31T12:00:00',
+      startDate,
+      endDate,
     });
     expect(result.isError).toBe(true);
     expect(result.structuredContent).toMatchObject({
-      error: { data: { reason: 'validation_error' } },
+      error: { data: { reason: 'validation_error', startDate, endDate } },
     });
     expect(getCdoService().listDatasets).not.toHaveBeenCalled();
+  });
+
+  it('fails closed on an empty first catalog page when count is positive without re-fetching offset 0', async () => {
+    const listDatasets = vi.fn().mockResolvedValue({
+      results: [],
+      metadata: { resultset: { count: 11, limit: 1000, offset: 1 } },
+    });
+    vi.mocked(getCdoService).mockReturnValue({ listDatasets } as unknown as ReturnType<
+      typeof getCdoService
+    >);
+    const result = await runToolContract(noaaClimateListDatasets, { startDate: '20200101' });
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toMatchObject({
+      error: { data: { reason: 'service_unavailable' } },
+    });
+    expect(listDatasets).toHaveBeenCalledTimes(1);
   });
 
   it('composes a date-filtered empty page with the applied limit notice', async () => {
@@ -210,8 +232,15 @@ describe('noaaClimateListDatasets', () => {
     [{ startDate: '2024-12-31' }, ['GHCND', 'GSOM']],
     [{ endDate: '17630101' }, ['GHCND', 'GSOM']],
     [{ startDate: '2024-12-31T00:00:00.001' }, ['GHCND', 'GSOM']],
+    [
+      { startDate: '2024-12-31T00:00:00.0001', endDate: '2024-12-31T00:00:00.0002' },
+      ['GHCND', 'GSOM'],
+    ],
+    [{ startDate: '2024-12-31T23:59:59.999999999' }, ['GHCND', 'GSOM']],
     [{ startDate: '2024-12-31T23:59:59.999' }, ['GHCND', 'GSOM']],
     [{ startDate: '2025-1-1' }, []],
+    [{ startDate: '2025-01-01T00:00:00.0001' }, []],
+    [{ endDate: '1762-12-31T23:59:59.999999999' }, []],
     [{ endDate: '1762-12-31T23:59:59.999' }, []],
     [{ startDate: '20241231', endDate: '2025-1-1' }, ['GHCND', 'GSOM']],
   ])('locally filters dataset coverage %j', async (dates, ids) => {

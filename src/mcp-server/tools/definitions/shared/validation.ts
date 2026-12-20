@@ -137,6 +137,42 @@ function isRealCalendarDate(value: string): boolean {
 }
 
 /**
+ * Split a validated CDO date into a fixed-width `YYYY-MM-DDTHH:MM:SS` UTC
+ * whole-second prefix and a trailing-zero-stripped fractional digit string.
+ */
+function splitCdoDate(value: string): readonly [wholeSecond: string, fraction: string] {
+  const normalized = normalizeCdoDate(value);
+  const dot = normalized.indexOf('.');
+  if (dot === -1) {
+    return [normalized.length === 10 ? `${normalized}T00:00:00` : normalized, ''];
+  }
+  let end = normalized.length;
+  while (end > dot + 1 && normalized.charCodeAt(end - 1) === 48) {
+    end--;
+  }
+  return [normalized.slice(0, dot), normalized.slice(dot + 1, end)];
+}
+
+/**
+ * Compare two validated CDO dates at full fractional-second precision.
+ *
+ * `Date.parse` (used by {@link toUtcMillis}) truncates digits past
+ * milliseconds, which collapses distinct sub-millisecond timestamps to the same
+ * number and lets reversed intervals pass. Comparing the canonicalized
+ * `YYYY-MM-DDTHH:MM:SS` prefix and then the trailing-zero-stripped fractional
+ * digit strings lexicographically orders arbitrary-length fractions in O(n)
+ * time while treating equivalent decimal spellings (`.1` vs `.1000`, `.0000` vs
+ * omitted vs bare date) as equal.
+ */
+export function compareCdoDates(a: string, b: string): -1 | 0 | 1 {
+  const [aSec, aFrac] = splitCdoDate(a);
+  const [bSec, bFrac] = splitCdoDate(b);
+  if (aSec !== bSec) return aSec < bSec ? -1 : 1;
+  if (aFrac === bFrac) return 0;
+  return aFrac < bFrac ? -1 : 1;
+}
+
+/**
  * Parse a validated CDO date to epoch milliseconds on a single timeline.
  * Accepts any form the date pattern admits.
  *

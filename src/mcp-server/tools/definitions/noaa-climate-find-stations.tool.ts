@@ -9,13 +9,13 @@ import { isUpstreamTokenRejection } from '@/mcp-server/tools/definitions/shared/
 import { upstreamOutageReason } from '@/mcp-server/tools/definitions/shared/upstream-availability.js';
 import {
   applyPageLimit,
+  compareCdoDates,
   extentFilter,
   identifierArrayFilter,
   identifierFilter,
   isoDateFilter,
   pageLimitSchema,
   toCdoWireDate,
-  toUtcMillis,
 } from '@/mcp-server/tools/definitions/shared/validation.js';
 import { getCdoService } from '@/services/cdo/cdo-service.js';
 import { resolveCollectionTotal } from '@/services/cdo/pagination.js';
@@ -177,11 +177,7 @@ export const noaaClimateFindStations = tool('noaa_climate_find_stations', {
   ],
 
   async handler(input, ctx) {
-    if (
-      input.startDate &&
-      input.endDate &&
-      toUtcMillis(input.startDate) > toUtcMillis(input.endDate)
-    ) {
+    if (input.startDate && input.endDate && compareCdoDates(input.startDate, input.endDate) > 0) {
       throw ctx.fail(
         'validation_error',
         `startDate "${input.startDate}" is after endDate "${input.endDate}".`,

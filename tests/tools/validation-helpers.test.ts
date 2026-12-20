@@ -9,6 +9,7 @@ import { createMockContext } from '@cyanheads/mcp-ts-core/testing';
 import { describe, expect, it, vi } from 'vitest';
 import {
   applyPageLimit,
+  compareCdoDates,
   ghcnStationIdFilter,
   identifierArrayFilter,
   identifierFilter,
@@ -19,6 +20,7 @@ import {
   stationIdFilter,
   stationNormalizationNotice,
   toCdoWireDate,
+  toUtcDayMillis,
   toUtcMillis,
 } from '@/mcp-server/tools/definitions/shared/validation.js';
 import { expectLinearCpu } from '../helpers/linear-cpu.js';
@@ -148,6 +150,7 @@ describe('isoDateFilter', () => {
     '2024-07-01T23:59:59',
     '2024-07-01T00:00:00.0',
     '2024-07-01T00:00:00.123456',
+    '2024-07-01T00:00:00.123456789',
     '2024-02-29',
     '2000-02-29',
     // Compact, separator-free — live CDO accepts it everywhere but /data.
@@ -293,6 +296,67 @@ describe('identifierArrayFilter', () => {
   });
 });
 
+describe('compareCdoDates', () => {
+  it.each([
+    ['2024-12-31T12:00:00.0002', '2024-12-31T12:00:00.0001', 1],
+    ['2024-12-31T12:00:00.0001', '2024-12-31T12:00:00.0002', -1],
+    ['2024-12-31T12:00:00.0001', '2024-12-31T12:00:00.0001', 0],
+    ['2024-12-31T12:00:00.001', '2024-12-31T12:00:00.0009', 1],
+    ['2024-12-31T12:00:00.0001', '2024-12-31T12:00:00', 1],
+    ['2024-12-31T12:00:00', '2024-12-31T12:00:00.0001', -1],
+    ['2024-12-31T00:00:00.0001', '2024-12-31', 1],
+    ['2024-12-31T00:00:00.0001', '20241231', 1],
+    ['2024-7-1T00:00:00.0001', '2024-7-1', 1],
+    ['2024-12-31T12:00:00.000000002', '2024-12-31T12:00:00.000000001', 1],
+    ['2024-12-31T12:00:00.1234567891', '2024-12-31T12:00:00.1234567890', 1],
+    ['2024-12-31T12:00:00.1', '2024-12-31T12:00:00.1000', 0],
+    ['2024-12-31T12:00:00.1000', '2024-12-31T12:00:00.1', 0],
+    ['2024-12-31T12:00:00.0000', '2024-12-31T12:00:00', 0],
+    ['2024-12-31T00:00:00.0000', '2024-12-31', 0],
+    ['2024-12-31T00:00:00.0000', '20241231', 0],
+    ['2024-7-1T00:00:00.0000', '20240701', 0],
+    ['20240701', '2024-7-1', 0],
+    ['20240701', '2024-07-02', -1],
+    ['2024-07-02', '20240701', 1],
+    ['2024-7-1T12:00:00.123', '2024-07-01T12:00:00.123000', 0],
+    ['2024-7-1T12:00:00.1230001', '2024-07-01T12:00:00.123', 1],
+  ] as const)('compares %s against %s as %i', (a, b, expected) => {
+    expect(compareCdoDates(a, b)).toBe(expected);
+  });
+
+  it('agrees with toCdoWireDate on ordering and equality across every form', () => {
+    const forms = [
+      '20240701',
+      '2024-7-1',
+      '2024-07-01',
+      '2024-7-1T00:00:00',
+      '2024-07-01T00:00:00.000000',
+    ];
+    for (const a of forms) {
+      for (const b of forms) {
+        expect(compareCdoDates(a, b)).toBe(0);
+        expect(compareCdoDates(toCdoWireDate(a) as string, b)).toBe(0);
+      }
+    }
+  });
+
+  it('preserves UTC calendar-day flooring in toUtcDayMillis across fractional seconds', () => {
+    const day = Date.UTC(2024, 11, 31);
+    expect(toUtcDayMillis('2024-12-31')).toBe(day);
+    expect(toUtcDayMillis('20241231')).toBe(day);
+    expect(toUtcDayMillis('2024-12-31T00:00:00.0001')).toBe(day);
+    expect(toUtcDayMillis('2024-12-31T23:59:59.999999999')).toBe(day);
+  });
+
+  it('compares long fractional strings in linear CPU time', () => {
+    expectLinearCpu(
+      (frac) => compareCdoDates(`2024-12-31T12:00:00.${frac}`, '2024-12-31T12:00:00.0'),
+      (n) => '0'.repeat(n),
+      80_000,
+    );
+  });
+});
+
 describe('toUtcMillis', () => {
   it('reads a bare date as UTC midnight', () => {
     expect(toUtcMillis('2024-07-01')).toBe(Date.UTC(2024, 6, 1));
@@ -361,12 +425,14 @@ describe('toCdoWireDate', () => {
     expect(toCdoWireDate(input)).toBe(canonical);
   });
 
-  it.each(['2024-07-01', '2024-07-01T12:30:45', '2024-07-01T23:59:59.123'])(
-    'leaves the already-canonical %s untouched',
-    (v) => {
-      expect(toCdoWireDate(v)).toBe(v);
-    },
-  );
+  it.each([
+    '2024-07-01',
+    '2024-07-01T12:30:45',
+    '2024-07-01T23:59:59.123',
+    '2024-07-01T23:59:59.123456789',
+  ])('leaves the already-canonical %s untouched', (v) => {
+    expect(toCdoWireDate(v)).toBe(v);
+  });
 
   it('passes undefined through so an optional filter needs no call-site guard', () => {
     expect(toCdoWireDate(undefined)).toBeUndefined();

@@ -14,7 +14,7 @@ import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { noaaClimateFindLocations } from '@/mcp-server/tools/definitions/noaa-climate-find-locations.tool.js';
-import { firstText } from '../helpers/content.js';
+import { allText, firstText } from '../helpers/content.js';
 import { contractFailure } from '../helpers/contract-failure.js';
 
 vi.mock('@/services/cdo/cdo-service.js', () => ({
@@ -556,6 +556,225 @@ describe('nameContains — declared failure modes', () => {
     for (const entry of noaaClimateFindLocations.errors!) {
       expect(entry.recovery.split(/\s+/).length).toBeGreaterThanOrEqual(5);
     }
+  });
+});
+
+describe('nameContains — short pages, incomplete scans, and cancellation (#76)', () => {
+  /** Upstream helper that caps each page to `pageSize` rows and places a match at 0-based `needleAt`. */
+  function installShortPageCategory(total: number, pageSize: number, needleAt?: number) {
+    const findLocations = vi.fn(async (params: { limit?: number; offset?: number } = {}) => {
+      const limit = params.limit ?? 25;
+      const offset = params.offset ?? 0;
+      if (offset >= total) return {};
+      const size = Math.min(limit, pageSize, total - offset);
+      const results = Array.from({ length: size }, (_, i) => {
+        const index = offset + i;
+        return index === needleAt
+          ? { id: 'CITY:NEEDLE', name: 'Needle, WA US', datacoverage: 1 }
+          : { id: `CITY:ROW${index}`, name: `Filler ${index}, XX US` };
+      });
+      return {
+        results,
+        metadata: { resultset: { count: total, limit: size, offset: offset + 1 } },
+      };
+    });
+    vi.mocked(getCdoService).mockReturnValue({ findLocations } as unknown as ReturnType<
+      typeof getCdoService
+    >);
+    return findLocations;
+  }
+
+  it('advances by rows received across short pages and finds a match in rows 501–1000', async () => {
+    const impl = installShortPageCategory(1500, 500, 599);
+
+    const response = await runToolContract(noaaClimateFindLocations, {
+      locationCategoryId: 'CITY',
+      nameContains: 'Needle',
+    });
+
+    expect(response.isError).not.toBe(true);
+    expect(impl).toHaveBeenCalledTimes(3);
+    expect(impl.mock.calls.map(([params]) => params?.offset)).toEqual([0, 500, 1000]);
+    expect(response.structuredContent).toMatchObject({
+      appliedNameFilter: 'Needle',
+      totalCount: 1,
+      results: [{ id: 'CITY:NEEDLE', name: 'Needle, WA US' }],
+      metadata: { resultset: { count: 1, limit: 25, offset: 0 } },
+    });
+    const text = firstText(response.content);
+    expect(text).toContain('**Total:** 1');
+    expect(text).toContain('CITY:NEEDLE');
+    expect(text).toContain('Needle, WA US');
+  });
+
+  it('preserves genuine zero matches after a complete multi-page short-page scan on both surfaces', async () => {
+    const impl = installShortPageCategory(1500, 500);
+
+    const response = await runToolContract(noaaClimateFindLocations, {
+      locationCategoryId: 'CITY',
+      nameContains: 'NoSuchPlace',
+    });
+
+    expect(response.isError).not.toBe(true);
+    expect(impl).toHaveBeenCalledTimes(3);
+    expect(impl.mock.calls.map(([params]) => params?.offset)).toEqual([0, 500, 1000]);
+    expect(response.structuredContent).toMatchObject({
+      appliedNameFilter: 'NoSuchPlace',
+      totalCount: 0,
+      results: [],
+      metadata: { resultset: { count: 0, limit: 25, offset: 0 } },
+      notice: expect.stringContaining('No locations in category "CITY" contain "NoSuchPlace"'),
+    });
+    const text = allText(response.content);
+    expect(text).toContain('**Total:** 0');
+    expect(text).toContain('No locations in category "CITY" contain "NoSuchPlace"');
+  });
+
+  it('fails closed with service_unavailable on empty page 0 when count > 0 without re-fetching offset 0', async () => {
+    const findLocations = vi.fn().mockResolvedValue({
+      results: [],
+      metadata: { resultset: { count: 1500, limit: 1000, offset: 1 } },
+    });
+    vi.mocked(getCdoService).mockReturnValue({ findLocations } as unknown as ReturnType<
+      typeof getCdoService
+    >);
+
+    const failure = await contractFailure(noaaClimateFindLocations, {
+      locationCategoryId: 'CITY',
+      nameContains: 'Needle',
+    });
+
+    expect(findLocations).toHaveBeenCalledTimes(1);
+    expect(failure).toMatchObject({
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      data: {
+        reason: 'service_unavailable',
+        retryable: true,
+        scannedCount: 0,
+        categoryCount: 1500,
+        recovery: { hint: expect.stringContaining('retry') },
+      },
+    });
+    expect(failure.message).toContain('0');
+    expect(failure.message).toContain('1500');
+    expect(failure.text).toContain('1500');
+    expect(failure.text).toContain('retry');
+  });
+
+  it('fails closed with service_unavailable when a follow-up page is empty before advertised count', async () => {
+    const findLocations = vi
+      .fn()
+      .mockResolvedValueOnce({
+        results: Array.from({ length: 1000 }, (_, i) => ({
+          id: `CITY:ROW${i}`,
+          name: `Filler ${i}, XX US`,
+        })),
+        metadata: { resultset: { count: 1500, limit: 1000, offset: 1 } },
+      })
+      .mockResolvedValueOnce({});
+    vi.mocked(getCdoService).mockReturnValue({ findLocations } as unknown as ReturnType<
+      typeof getCdoService
+    >);
+
+    const failure = await contractFailure(noaaClimateFindLocations, {
+      locationCategoryId: 'CITY',
+      nameContains: 'Needle',
+    });
+
+    expect(findLocations).toHaveBeenCalledTimes(2);
+    expect(findLocations.mock.calls.map(([params]) => params?.offset)).toEqual([0, 1000]);
+    expect(failure).toMatchObject({
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      data: {
+        reason: 'service_unavailable',
+        retryable: true,
+        scannedCount: 1000,
+        categoryCount: 1500,
+        recovery: { hint: expect.stringContaining('retry') },
+      },
+    });
+    expect(failure.message).toContain('1000');
+    expect(failure.message).toContain('1500');
+    expect(failure.text).toContain('1000');
+    expect(failure.text).toContain('1500');
+  });
+
+  it('fails closed with name_filter_category_too_large when 4-page cap is exhausted before count', async () => {
+    const impl = installShortPageCategory(3000, 500);
+
+    const failure = await contractFailure(noaaClimateFindLocations, {
+      locationCategoryId: 'CITY',
+      nameContains: 'Needle',
+    });
+
+    expect(impl).toHaveBeenCalledTimes(4);
+    expect(impl.mock.calls.map(([params]) => params?.offset)).toEqual([0, 500, 1000, 1500]);
+    expect(failure).toMatchObject({
+      code: JsonRpcErrorCode.ValidationError,
+      data: {
+        reason: 'name_filter_category_too_large',
+        scannedCount: 2000,
+        categoryCount: 3000,
+        maxPages: 4,
+        recovery: { hint: expect.stringContaining('sortField=name') },
+      },
+    });
+    expect(failure.message).toContain('2000');
+    expect(failure.message).toContain('3000');
+    expect(failure.message).toContain('4-page');
+    expect(failure.text).toContain('2000');
+    expect(failure.text).toContain('3000');
+    expect(failure.text).toContain('4-page');
+  });
+
+  it('succeeds when the 4th short page finishes the exact categoryCount and fails at count + 1', async () => {
+    const exactImpl = installShortPageCategory(2000, 500, 1999);
+    const ok = await runToolContract(noaaClimateFindLocations, {
+      locationCategoryId: 'CITY',
+      nameContains: 'Needle',
+    });
+    expect(ok.isError).not.toBe(true);
+    expect(exactImpl).toHaveBeenCalledTimes(4);
+    expect(ok.structuredContent).toMatchObject({
+      totalCount: 1,
+      results: [{ id: 'CITY:NEEDLE' }],
+    });
+
+    const overImpl = installShortPageCategory(2001, 500, 1999);
+    const fail = await contractFailure(noaaClimateFindLocations, {
+      locationCategoryId: 'CITY',
+      nameContains: 'Needle',
+    });
+    expect(overImpl).toHaveBeenCalledTimes(4);
+    expect(fail.data.reason).toBe('name_filter_category_too_large');
+  });
+
+  it('honors caller cancellation between nameContains enumeration pages', async () => {
+    const controller = new AbortController();
+    const findLocations = vi.fn(async () => {
+      controller.abort();
+      return {
+        results: Array.from({ length: 500 }, (_, i) => ({
+          id: `CITY:ROW${i}`,
+          name: `Filler ${i}, XX US`,
+        })),
+        metadata: { resultset: { count: 1500, limit: 500, offset: 1 } },
+      };
+    });
+    vi.mocked(getCdoService).mockReturnValue({ findLocations } as unknown as ReturnType<
+      typeof getCdoService
+    >);
+
+    await expect(
+      noaaClimateFindLocations.handler(
+        noaaClimateFindLocations.input.parse({
+          locationCategoryId: 'CITY',
+          nameContains: 'Needle',
+        }),
+        createMockContext({ errors: noaaClimateFindLocations.errors, signal: controller.signal }),
+      ),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(findLocations).toHaveBeenCalledTimes(1);
   });
 });
 

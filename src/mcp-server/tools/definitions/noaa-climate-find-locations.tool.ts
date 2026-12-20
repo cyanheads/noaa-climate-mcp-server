@@ -9,12 +9,12 @@ import { isUpstreamTokenRejection } from '@/mcp-server/tools/definitions/shared/
 import { upstreamOutageReason } from '@/mcp-server/tools/definitions/shared/upstream-availability.js';
 import {
   applyPageLimit,
+  compareCdoDates,
   identifierFilter,
   isoDateFilter,
   pageLimitSchema,
   searchTextFilter,
   toCdoWireDate,
-  toUtcMillis,
 } from '@/mcp-server/tools/definitions/shared/validation.js';
 import { getCdoService } from '@/services/cdo/cdo-service.js';
 import { resolveCollectionTotal } from '@/services/cdo/pagination.js';
@@ -167,7 +167,7 @@ export const noaaClimateFindLocations = tool('noaa_climate_find_locations', {
     {
       reason: 'service_unavailable',
       code: JsonRpcErrorCode.ServiceUnavailable,
-      when: 'NOAA CDO API is unreachable or returning errors.',
+      when: 'NOAA CDO API is unreachable, returning errors, or returning an incomplete location list.',
       retryable: true,
       recovery: 'Wait a moment and retry; NOAA CDO may be temporarily unavailable.',
     },
@@ -203,18 +203,14 @@ export const noaaClimateFindLocations = tool('noaa_climate_find_locations', {
     {
       reason: 'name_filter_category_too_large',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'The requested locationCategoryId holds more locations than nameContains can enumerate.',
+      when: 'The requested locationCategoryId holds more locations than nameContains can enumerate within its page budget.',
       recovery:
         'Narrow the category with datasetId or datacategoryId, search a smaller category, or drop nameContains and page through results with sortField=name.',
     },
   ],
 
   async handler(input, ctx) {
-    if (
-      input.startDate &&
-      input.endDate &&
-      toUtcMillis(input.startDate) > toUtcMillis(input.endDate)
-    ) {
+    if (input.startDate && input.endDate && compareCdoDates(input.startDate, input.endDate) > 0) {
       throw ctx.fail(
         'validation_error',
         `startDate "${input.startDate}" is after endDate "${input.endDate}".`,
@@ -305,6 +301,7 @@ export const noaaClimateFindLocations = tool('noaa_climate_find_locations', {
       // The first page doubles as the size probe: CDO reports the category's
       // full count in its metadata, so eligibility is decided from a live
       // number rather than from a category name.
+      ctx.signal.throwIfAborted();
       const first = await fetchPage(ENUMERATION_PAGE_SIZE, 0);
       const categoryCount = first.metadata?.resultset.count ?? first.results?.length ?? 0;
       if (categoryCount > MAX_ENUMERABLE_CATEGORY) {
@@ -320,11 +317,49 @@ export const noaaClimateFindLocations = tool('noaa_climate_find_locations', {
       }
 
       const all: CdoLocation[] = [...(first.results ?? [])];
+      if (categoryCount > 0 && all.length === 0) {
+        throw ctx.fail(
+          'service_unavailable',
+          `NOAA CDO returned 0 of ${categoryCount} advertised locations for category "${input.locationCategoryId}"; retry the query.`,
+          {
+            locationCategoryId: input.locationCategoryId,
+            scannedCount: 0,
+            categoryCount,
+          },
+        );
+      }
+
       for (let page = 1; page < MAX_ENUMERATION_PAGES && all.length < categoryCount; page++) {
-        const next = await fetchPage(ENUMERATION_PAGE_SIZE, page * ENUMERATION_PAGE_SIZE);
+        ctx.signal.throwIfAborted();
+        const next = await fetchPage(ENUMERATION_PAGE_SIZE, all.length);
         const batch = next.results ?? [];
-        if (batch.length === 0) break;
+        if (batch.length === 0) {
+          throw ctx.fail(
+            'service_unavailable',
+            `NOAA CDO returned an incomplete location list for category "${input.locationCategoryId}" (${all.length} of ${categoryCount} locations received before an empty page); retry the query.`,
+            {
+              locationCategoryId: input.locationCategoryId,
+              scannedCount: all.length,
+              categoryCount,
+            },
+          );
+        }
         all.push(...batch);
+      }
+      ctx.signal.throwIfAborted();
+
+      if (all.length < categoryCount) {
+        throw ctx.fail(
+          'name_filter_category_too_large',
+          `Category "${input.locationCategoryId}" could not be fully enumerated within the ${MAX_ENUMERATION_PAGES}-page limit (${all.length} of ${categoryCount} locations scanned).`,
+          {
+            locationCategoryId: input.locationCategoryId,
+            scannedCount: all.length,
+            categoryCount,
+            maxPages: MAX_ENUMERATION_PAGES,
+            maxEnumerable: MAX_ENUMERABLE_CATEGORY,
+          },
+        );
       }
 
       const filtered = all.filter((loc) => foldLabel(loc.name).includes(needle));

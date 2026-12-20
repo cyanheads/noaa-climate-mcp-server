@@ -9,6 +9,7 @@ import { isUpstreamTokenRejection } from '@/mcp-server/tools/definitions/shared/
 import { upstreamOutageReason } from '@/mcp-server/tools/definitions/shared/upstream-availability.js';
 import {
   applyPageLimit,
+  compareCdoDates,
   identifierArrayFilter,
   identifierFilter,
   isoDateFilter,
@@ -17,7 +18,6 @@ import {
   stationIdFilter,
   stationNormalizationNotice,
   toUtcDayMillis,
-  toUtcMillis,
 } from '@/mcp-server/tools/definitions/shared/validation.js';
 import { getCdoService } from '@/services/cdo/cdo-service.js';
 import { type CollectionTotal, resolveCollectionTotal } from '@/services/cdo/pagination.js';
@@ -145,11 +145,7 @@ export const noaaClimateListDatasets = tool('noaa_climate_list_datasets', {
   ],
 
   async handler(input, ctx) {
-    if (
-      input.startDate &&
-      input.endDate &&
-      toUtcMillis(input.startDate) > toUtcMillis(input.endDate)
-    ) {
+    if (input.startDate && input.endDate && compareCdoDates(input.startDate, input.endDate) > 0) {
       throw ctx.fail(
         'validation_error',
         `startDate "${input.startDate}" is after endDate "${input.endDate}".`,
@@ -203,6 +199,12 @@ export const noaaClimateListDatasets = tool('noaa_climate_list_datasets', {
       if (filterDates) {
         const all = [...(response.results ?? [])];
         const count = response.metadata?.resultset.count ?? all.length;
+        if (count > 0 && all.length === 0) {
+          throw ctx.fail(
+            'service_unavailable',
+            'NOAA CDO returned an incomplete dataset catalog; retry the catalog query.',
+          );
+        }
         while (all.length < count) {
           catalogCtx.signal.throwIfAborted();
           const page = await service.listDatasets(

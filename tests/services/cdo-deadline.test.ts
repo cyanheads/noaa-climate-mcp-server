@@ -162,7 +162,7 @@ describe('CDO operation deadlines', () => {
       expect(urls.map((url) => url.searchParams.get('offset'))).toEqual([
         String(offset + 1),
         String(offset + 1),
-        nameContains ? '1001' : '1',
+        nameContains ? '2' : '1',
       ]);
       expect(settled).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -182,7 +182,12 @@ describe('CDO operation deadlines', () => {
       .mockResolvedValueOnce(
         new Response('outage', { status: 503, headers: { 'Retry-After': '28' } }),
       )
-      .mockResolvedValueOnce(Response.json({ metadata: { resultset: { count: 1001 } } }))
+      .mockResolvedValueOnce(
+        Response.json({
+          metadata: { resultset: { count: 1001 } },
+          results: [{ id: 'FIPS:53', name: 'Washington' }],
+        }),
+      )
       .mockResolvedValueOnce(
         new Response('throttled', { status: 429, headers: { 'Retry-After': '20' } }),
       );

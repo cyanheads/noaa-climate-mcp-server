@@ -10,6 +10,7 @@ import { isUpstreamTokenRejection } from '@/mcp-server/tools/definitions/shared/
 import { upstreamOutageReason } from '@/mcp-server/tools/definitions/shared/upstream-availability.js';
 import {
   applyPageLimit,
+  compareCdoDates,
   identifierArrayFilter,
   identifierFilter,
   isoDateFilter,
@@ -20,7 +21,6 @@ import {
   stationNormalizationNotice,
   toCdoWireDate,
   toUtcDayMillis,
-  toUtcMillis,
 } from '@/mcp-server/tools/definitions/shared/validation.js';
 import { getCdoService } from '@/services/cdo/cdo-service.js';
 import { resolveCollectionTotal } from '@/services/cdo/pagination.js';
@@ -362,7 +362,7 @@ export const noaaClimateFetchData = tool('noaa_climate_fetch_data', {
     // Cross-field rule: must be a handler check, not a schema .refine(). Input
     // parsing runs before ctx exists, so a schema-level rejection would bypass
     // the declared validation_error contract and surface as a bare InvalidParams.
-    if (toUtcMillis(input.startDate) > toUtcMillis(input.endDate)) {
+    if (compareCdoDates(input.startDate, input.endDate) > 0) {
       throw ctx.fail(
         'validation_error',
         `startDate "${input.startDate}" is after endDate "${input.endDate}".`,

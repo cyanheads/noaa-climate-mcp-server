@@ -89,6 +89,13 @@ describe.each(DATE_FILTER_TOOLS)('%s — date filter validation', (_name, def) =
     ['2024-12-31', '2024-01-01'],
     ['20240101', '2023-12-31'],
     ['2024-1-1T00:00:00.001', '20240101'],
+    ['2024-12-31T12:00:00.0002', '2024-12-31T12:00:00.0001'],
+    ['2024-12-31T12:00:00.0001', '2024-12-31T12:00:00'],
+    ['2024-12-31T00:00:00.0001', '2024-12-31'],
+    ['2024-12-31T00:00:00.0001', '20241231'],
+    ['2024-7-1T00:00:00.0001', '2024-7-1'],
+    ['2024-12-31T12:00:00.000000002', '2024-12-31T12:00:00.000000001'],
+    ['2024-12-31T12:00:00.1234567891', '2024-12-31T12:00:00.1234567890'],
   ])('rejects reversed %s through %s before service access', async (startDate, endDate) => {
     vi.mocked(getCdoService).mockClear();
     const result = await runToolContract(def, { startDate, endDate });
@@ -111,6 +118,11 @@ describe.each(DATE_FILTER_TOOLS)('%s — date filter validation', (_name, def) =
   });
   it.each([
     { startDate: '20240101', endDate: '2024-1-1T00:00:00.000' },
+    { startDate: '2024-1-1T00:00:00.0000', endDate: '20240101' },
+    { startDate: '2024-12-31T12:00:00.1000', endDate: '2024-12-31T12:00:00.1' },
+    { startDate: '2024-12-31T12:00:00.0001', endDate: '2024-12-31T12:00:00.0001' },
+    { startDate: '2024-12-31T12:00:00.0001', endDate: '2024-12-31T12:00:00.0002' },
+    { startDate: '2024-12-31T12:00:00.000000001', endDate: '2024-12-31T12:00:00.000000002' },
     { startDate: '2024-1-1', endDate: '20240102' },
     { startDate: '20240101' },
     { endDate: '2024-1-1' },
@@ -402,6 +414,12 @@ describe('noaa_climate_fetch_data — guards still fire for the compact and unpa
     ['compact', '20240710', '20240701'],
     ['unpadded', '2024-7-10', '2024-7-1'],
     ['mixed', '20240710', '2024-7-1'],
+    ['sub-ms', '2024-12-31T12:00:00.0002', '2024-12-31T12:00:00.0001'],
+    ['sub-ms vs omitted fraction', '2024-12-31T12:00:00.0001', '2024-12-31T12:00:00'],
+    ['sub-ms vs bare date', '2024-12-31T00:00:00.0001', '2024-12-31'],
+    ['sub-ms vs compact date', '2024-12-31T00:00:00.0001', '20241231'],
+    ['9-digit sub-ms', '2024-12-31T12:00:00.000000002', '2024-12-31T12:00:00.000000001'],
+    ['10-digit sub-ms', '2024-12-31T12:00:00.1234567891', '2024-12-31T12:00:00.1234567890'],
   ] as const;
 
   it.each(INVERTED_RANGES)(
@@ -443,6 +461,11 @@ describe('noaa_climate_fetch_data — guards still fire for the compact and unpa
     ['compact', '20240101', '20240701'],
     ['unpadded', '2024-1-1', '2024-7-1'],
     ['mixed', '20240101', '2024-7-1'],
+    ['sub-ms equal', '2024-12-31T12:00:00.0001', '2024-12-31T12:00:00.0001'],
+    ['sub-ms trailing-zero equal', '2024-12-31T12:00:00.1000', '2024-12-31T12:00:00.1'],
+    ['zero-fraction vs compact', '2024-7-1T00:00:00.0000', '20240701'],
+    ['sub-ms ascending', '2024-12-31T12:00:00.0001', '2024-12-31T12:00:00.0002'],
+    ['9-digit ascending', '2024-12-31T12:00:00.000000001', '2024-12-31T12:00:00.000000002'],
   ] as const;
 
   it.each(IN_RANGE)('admits a %s range inside the limit', async (_form, startDate, endDate) => {
