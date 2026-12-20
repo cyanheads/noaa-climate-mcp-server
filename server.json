@@ -12,14 +12,14 @@
       "url": "https://noaa-climate.caseyjhand.com/mcp"
     }
   ],
-  "version": "0.10.0",
+  "version": "0.10.1",
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@cyanheads/noaa-climate-mcp-server",
       "runtimeHint": "npx",
-      "version": "0.10.0",
+      "version": "0.10.1",
       "environmentVariables": [
         {
           "name": "CANVAS_PROVIDER_TYPE",
@@ -68,7 +68,7 @@
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@cyanheads/noaa-climate-mcp-server",
       "runtimeHint": "npx",
-      "version": "0.10.0",
+      "version": "0.10.1",
       "environmentVariables": [
         {
           "name": "CANVAS_PROVIDER_TYPE",

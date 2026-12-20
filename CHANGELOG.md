@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.10.1](changelog/0.10.x/0.10.1.md) — 2026-12-20
+
+Make NOAA_CDO_TOKEN optional for keyless installs, compare fractional CDO dates at full precision, fail closed on incomplete scans and malformed archives, and stage DuckDB daily canvases at offset 0.
+
 ## [0.10.0](changelog/0.10.x/0.10.0.md) — 2026-12-19
 
 Fetch multi-year daily observations for one station without a token and query the full series with DuckDB.
