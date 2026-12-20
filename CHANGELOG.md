@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.10.0](changelog/0.10.x/0.10.0.md) — 2026-12-19
+
+Fetch multi-year daily observations for one station without a token and query the full series with DuckDB.
+
 ## [0.9.1](changelog/0.9.x/0.9.1.md) — 2026-12-10
 
 Preserves mixed-case NOAA station IDs, decodes monthly and annual observation flags, and adds a tornado rating filter.
