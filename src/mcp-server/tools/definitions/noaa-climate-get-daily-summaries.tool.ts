@@ -3,11 +3,11 @@
  * @module mcp-server/tools/definitions/noaa-climate-get-daily-summaries
  */
 import { tool, z } from '@cyanheads/mcp-ts-core';
-import { CanvasIdSchema, type ColumnSchema, spillover } from '@cyanheads/mcp-ts-core/canvas';
-import { internalError, JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
+import { CanvasIdSchema, type ColumnSchema } from '@cyanheads/mcp-ts-core/canvas';
+import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { getCanvas } from '@/services/canvas-accessor.js';
 import { DailyDatatype, dailySummaries } from '@/services/daily-summaries.js';
-import { formatDataframe } from './shared/dataframe.js';
+import { formatDataframe, stageSeriesToCanvas } from './shared/dataframe.js';
 import { ghcnFlags } from './shared/ghcn-flags.js';
 import { upstreamOutageReason } from './shared/upstream-availability.js';
 import {
@@ -50,14 +50,6 @@ const day = z.object({
 
 const MAX_LIMIT = 1000;
 
-function isCancellation(error: unknown, signal: AbortSignal): boolean {
-  if (signal.aborted) return true;
-  if (error instanceof McpError && error.code === JsonRpcErrorCode.RequestCancelled) return true;
-  return (
-    typeof error === 'object' && error !== null && 'name' in error && error.name === 'AbortError'
-  );
-}
-
 /** Keyless, inclusive daily observations, one date per row. */
 export const noaaClimateGetDailySummaries = tool('noaa_climate_get_daily_summaries', {
   title: 'Get NOAA Daily Summaries',
@@ -90,6 +82,11 @@ export const noaaClimateGetDailySummaries = tool('noaa_climate_get_daily_summari
       .default(0)
       .describe('Zero-based date offset. Defaults to 0.'),
   }),
+  inputAliases: {
+    station: 'stationId',
+    dataTypes: 'datatypeId',
+    datatype: 'datatypeId',
+  },
   output: z.object({
     stationId: z.string().describe('Bare GHCN-Daily station ID.'),
     units: z.enum(['native', 'metric', 'standard']).describe('Conversion applied by NCEI.'),
@@ -241,46 +238,17 @@ export const noaaClimateGetDailySummaries = tool('noaa_climate_get_daily_summari
           { name: code, type: 'DOUBLE' },
           { name: `${code}_ATTRIBUTES`, type: 'VARCHAR' },
         );
-      let instance: Awaited<ReturnType<typeof canvas.acquire>> | undefined;
-      try {
-        instance = await canvas.acquire(undefined, ctx, { signal: ctx.signal });
-        // The page is date-based. Force spill on the first row regardless of its JSON size.
-        const staged = await spillover({
-          canvas: instance,
-          source: records,
-          schema,
-          tableName: 'daily_summaries',
-          previewChars: 1,
-          signal: ctx.signal,
-        });
-        if (!staged.spilled)
-          throw internalError(
-            'Failed to stage the full daily series. Retry with a smaller date range.',
-          );
-        stagedHandle = { canvas_id: instance.canvasId, table: staged.handle.tableName };
-      } catch (error) {
-        if (instance) {
-          try {
-            await canvas.drop(instance.canvasId, ctx);
-          } catch (dropError) {
-            ctx.log.warning('Failed to drop daily summaries canvas after staging error.', {
-              canvasId: instance.canvasId,
-              error: dropError instanceof Error ? dropError.message : String(dropError),
-            });
-          }
-        }
-        if (isCancellation(error, ctx.signal)) throw error;
-        const reason = error instanceof McpError ? error.data?.reason : undefined;
-        ctx.log.warning('Skipped daily summaries canvas staging; returning paged results.', {
-          ...(typeof reason === 'string' && { reason }),
-          error: error instanceof Error ? error.message : String(error),
-        });
-        notices.push(
-          reason === 'canvas_capacity_exhausted'
-            ? `Could not stage the full series for SQL because the active canvas cap is full. Returning this page only; continue paging with offset ${nextOffset}.`
-            : `Could not stage the full series for SQL. Returning this page only; continue paging with offset ${nextOffset}.`,
-        );
-      }
+      const staged = await stageSeriesToCanvas({
+        canvas,
+        ctx,
+        label: 'daily summaries',
+        nextOffset,
+        schema,
+        source: records,
+        tableName: 'daily_summaries',
+      });
+      stagedHandle = staged.handle;
+      if (staged.notice) notices.push(staged.notice);
     }
     if (notices.length) ctx.enrich.notice(notices.join(' '));
     return stagedHandle ? { ...page, ...stagedHandle } : page;

@@ -85,6 +85,11 @@ export const noaaClimateGetNormals = tool(TOOL_NAME, {
       .default(0)
       .describe('Zero-based index of the first record to return. Defaults to 0.'),
   }),
+  inputAliases: {
+    station: 'stationId',
+    dataTypes: 'datatypeId',
+    datatype: 'datatypeId',
+  },
 
   output: z.object({
     station: z.string().describe('The bare GHCN-Daily station ID that was read.'),

@@ -171,6 +171,14 @@ export const noaaClimateFetchData = tool('noaa_climate_fetch_data', {
       .default(0)
       .describe('Zero-based index of the first record to return for pagination. Defaults to 0.'),
   }),
+  inputAliases: {
+    stations: 'stationId',
+    station: 'stationId',
+    dataTypes: 'datatypeId',
+    datatype: 'datatypeId',
+    locations: 'locationId',
+    dataset: 'datasetId',
+  },
   output: z.object({
     results: z
       .array(

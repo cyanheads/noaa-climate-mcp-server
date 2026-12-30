@@ -5,22 +5,42 @@
  * @module tests/tools/validation-schemas.test
  */
 
+import { z } from '@cyanheads/mcp-ts-core';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext, runToolContract } from '@cyanheads/mcp-ts-core/testing';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { noaaClimateDataframeDescribe } from '@/mcp-server/tools/definitions/noaa-climate-dataframe-describe.tool.js';
+import { noaaClimateDataframeDrop } from '@/mcp-server/tools/definitions/noaa-climate-dataframe-drop.tool.js';
+import { noaaClimateDataframeQuery } from '@/mcp-server/tools/definitions/noaa-climate-dataframe-query.tool.js';
 import { noaaClimateFetchData } from '@/mcp-server/tools/definitions/noaa-climate-fetch-data.tool.js';
 import { noaaClimateFindLocations } from '@/mcp-server/tools/definitions/noaa-climate-find-locations.tool.js';
 import { noaaClimateFindStations } from '@/mcp-server/tools/definitions/noaa-climate-find-stations.tool.js';
+import { noaaClimateGetBillionDollarDisasters } from '@/mcp-server/tools/definitions/noaa-climate-get-billion-dollar-disasters.tool.js';
+import { noaaClimateGetDailySummaries } from '@/mcp-server/tools/definitions/noaa-climate-get-daily-summaries.tool.js';
 import { noaaClimateGetNormals } from '@/mcp-server/tools/definitions/noaa-climate-get-normals.tool.js';
 import { noaaClimateGetStation } from '@/mcp-server/tools/definitions/noaa-climate-get-station.tool.js';
 import { noaaClimateListDataCategories } from '@/mcp-server/tools/definitions/noaa-climate-list-data-categories.tool.js';
 import { noaaClimateListDataTypes } from '@/mcp-server/tools/definitions/noaa-climate-list-data-types.tool.js';
 import { noaaClimateListDatasets } from '@/mcp-server/tools/definitions/noaa-climate-list-datasets.tool.js';
+import { noaaClimateListLocationCategories } from '@/mcp-server/tools/definitions/noaa-climate-list-location-categories.tool.js';
+import { noaaClimateSearchStormEvents } from '@/mcp-server/tools/definitions/noaa-climate-search-storm-events.tool.js';
+import { initNormalsService } from '@/services/normals/normals-service.js';
+import { allText } from '../helpers/content.js';
+import { contractFailure } from '../helpers/contract-failure.js';
 
 vi.mock('@/services/cdo/cdo-service.js', () => ({
   getCdoService: vi.fn(),
 }));
+vi.mock('@/services/storm-events/storm-events-service.js', () => ({
+  getStormEventsService: vi.fn(),
+}));
+vi.mock('@/services/billion-dollar-disasters/billion-dollar-disasters-service.js', () => ({
+  getBillionDollarDisastersService: vi.fn(),
+}));
 
+import { getBillionDollarDisastersService } from '@/services/billion-dollar-disasters/billion-dollar-disasters-service.js';
 import { getCdoService } from '@/services/cdo/cdo-service.js';
+import { getStormEventsService } from '@/services/storm-events/storm-events-service.js';
 
 /**
  * Date forms NOAA CDO accepts and answers correctly — verified live against the
@@ -70,18 +90,56 @@ const DATE_FILTER_TOOLS = [
 ] as const;
 
 beforeEach(() => {
+  initNormalsService();
   const empty = vi.fn().mockResolvedValue({ results: [] });
   vi.mocked(getCdoService).mockReturnValue({
     listDatasets: empty,
     listDataCategories: empty,
     listDataTypes: empty,
+    listLocationCategories: empty,
     findLocations: empty,
     findStations: empty,
+    getStation: vi.fn().mockResolvedValue({ id: 'GHCND:USW00024233', name: 'Seattle' }),
     fetchData: vi.fn().mockResolvedValue({
       results: [],
       metadata: { resultset: { count: 0, limit: 25, offset: 0 } },
     }),
   } as unknown as ReturnType<typeof getCdoService>);
+  vi.mocked(getStormEventsService).mockReturnValue({
+    search: vi.fn().mockResolvedValue({
+      events: [],
+      totalCount: 0,
+      scannedRowCount: 0,
+      sourceFile: 'StormEvents_details-ftp_v1.0_d2024_c20260728.csv.gz',
+      excludedUnknownDamage: 0,
+      eventTypesInYear: ['Tornado'],
+      statesInYear: ['FLORIDA'],
+    }),
+  } as unknown as ReturnType<typeof getStormEventsService>);
+  vi.mocked(getBillionDollarDisastersService).mockReturnValue({
+    searchEvents: vi.fn().mockResolvedValue({
+      sourceFile: 'events-US.csv',
+      declaredCostUnit: 'millions of dollars',
+      firstYear: 1980,
+      lastYear: 2024,
+      disasters: [],
+      totalCount: 0,
+      disasterTypesInFile: ['Drought'],
+    }),
+    searchSummaries: vi.fn().mockResolvedValue({
+      sourceFile: 'time-series-US.csv',
+      declaredCostUnit: 'billions of dollars',
+      firstYear: 1980,
+      lastYear: 2024,
+      summaries: [],
+      totalCount: 0,
+    }),
+  } as unknown as ReturnType<typeof getBillionDollarDisastersService>);
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 
 describe.each(DATE_FILTER_TOOLS)('%s — date filter validation', (_name, def) => {
@@ -530,5 +588,596 @@ describe('noaa_climate_get_normals — GHCN-Daily station and datatype inputs', 
         datatypeId,
       }).success,
     ).toBe(false);
+  });
+});
+
+describe('#65 blank_as_absent — form-client empty strings across all 15 tools', () => {
+  /** Run a tool with untyped wire-level arguments (form-client blanks, coerced scalars). */
+  function runRaw(
+    def: Parameters<typeof runToolContract>[0],
+    input: Record<string, unknown>,
+    options?: Parameters<typeof runToolContract>[2],
+  ) {
+    return runToolContract(def, input, options);
+  }
+
+  const READ_ONLY_TOOLS = [
+    noaaClimateListDatasets,
+    noaaClimateListDataCategories,
+    noaaClimateListDataTypes,
+    noaaClimateListLocationCategories,
+    noaaClimateFindLocations,
+    noaaClimateFindStations,
+    noaaClimateGetStation,
+    noaaClimateFetchData,
+    noaaClimateGetDailySummaries,
+    noaaClimateDataframeDescribe,
+    noaaClimateDataframeQuery,
+    noaaClimateGetNormals,
+    noaaClimateSearchStormEvents,
+    noaaClimateGetBillionDollarDisasters,
+  ] as const;
+
+  const FETCH_BASE = { datasetId: 'GHCND', startDate: '2024-07-01', endDate: '2024-07-02' };
+  const DAILY_BASE = {
+    stationId: 'USW00024233',
+    startDate: '2024-01-01',
+    endDate: '2024-01-02',
+    datatypeId: ['TMAX'],
+  };
+  const NORMALS_BASE = { stationId: 'USW00024233', granularity: 'monthly' as const };
+  const VALID_CANVAS_ID = 'AbCdEf0123';
+
+  it('marks all 14 read-only tools readOnlyHint=true and dataframe_drop readOnlyHint=false', () => {
+    expect(READ_ONLY_TOOLS).toHaveLength(14);
+    for (const def of READ_ONLY_TOOLS) {
+      expect(def.annotations?.readOnlyHint, def.name).toBe(true);
+    }
+    expect(noaaClimateDataframeDrop.annotations?.readOnlyHint).toBe(false);
+  });
+
+  type CdoMethod =
+    | 'listDatasets'
+    | 'listDataCategories'
+    | 'listDataTypes'
+    | 'listLocationCategories'
+    | 'findLocations'
+    | 'findStations'
+    | 'fetchData';
+
+  interface CdoBlankSpec {
+    base: Record<string, unknown>;
+    def: (typeof READ_ONLY_TOOLS)[number];
+    fields: readonly (readonly [field: string, wireKey: string | undefined])[];
+    method: CdoMethod;
+    tool: string;
+  }
+
+  const CDO_BLANK_SPECS: readonly CdoBlankSpec[] = [
+    {
+      tool: 'list_datasets',
+      def: noaaClimateListDatasets,
+      method: 'listDatasets',
+      base: {},
+      fields: [
+        ['datatypeId', 'datatypeid'],
+        ['locationId', 'locationid'],
+        ['stationId', 'stationid'],
+        ['startDate', undefined],
+        ['endDate', undefined],
+        ['sortField', 'sortfield'],
+        ['sortOrder', 'sortorder'],
+      ],
+    },
+    {
+      tool: 'list_data_categories',
+      def: noaaClimateListDataCategories,
+      method: 'listDataCategories',
+      base: {},
+      fields: [
+        ['datasetId', 'datasetid'],
+        ['locationId', 'locationid'],
+        ['stationId', 'stationid'],
+        ['startDate', 'startdate'],
+        ['endDate', 'enddate'],
+        ['sortField', 'sortfield'],
+        ['sortOrder', 'sortorder'],
+      ],
+    },
+    {
+      tool: 'list_data_types',
+      def: noaaClimateListDataTypes,
+      method: 'listDataTypes',
+      base: {},
+      fields: [
+        ['datasetId', 'datasetid'],
+        ['datacategoryId', 'datacategoryid'],
+        ['locationId', 'locationid'],
+        ['stationId', 'stationid'],
+        ['startDate', 'startdate'],
+        ['endDate', 'enddate'],
+        ['sortField', 'sortfield'],
+        ['sortOrder', 'sortorder'],
+      ],
+    },
+    {
+      tool: 'list_location_categories',
+      def: noaaClimateListLocationCategories,
+      method: 'listLocationCategories',
+      base: {},
+      fields: [
+        ['sortField', 'sortfield'],
+        ['sortOrder', 'sortorder'],
+      ],
+    },
+    {
+      tool: 'find_locations',
+      def: noaaClimateFindLocations,
+      method: 'findLocations',
+      base: {},
+      fields: [
+        ['locationCategoryId', 'locationcategoryid'],
+        ['nameContains', undefined],
+        ['datasetId', 'datasetid'],
+        ['datacategoryId', 'datacategoryid'],
+        ['startDate', 'startdate'],
+        ['endDate', 'enddate'],
+        ['sortField', 'sortfield'],
+        ['sortOrder', 'sortorder'],
+      ],
+    },
+    {
+      tool: 'find_stations',
+      def: noaaClimateFindStations,
+      method: 'findStations',
+      base: {},
+      fields: [
+        ['locationId', 'locationid'],
+        ['extent', 'extent'],
+        ['datasetId', 'datasetid'],
+        ['datatypeId', 'datatypeid'],
+        ['datacategoryId', 'datacategoryid'],
+        ['startDate', 'startdate'],
+        ['endDate', 'enddate'],
+        ['sortField', 'sortfield'],
+        ['sortOrder', 'sortorder'],
+      ],
+    },
+    {
+      tool: 'fetch_data',
+      def: noaaClimateFetchData,
+      method: 'fetchData',
+      base: FETCH_BASE,
+      fields: [
+        ['stationId', 'stationid'],
+        ['locationId', 'locationid'],
+        ['datatypeId', 'datatypeid'],
+        ['units', 'units'],
+        ['sortField', 'sortfield'],
+        ['sortOrder', 'sortorder'],
+      ],
+    },
+  ];
+
+  const CDO_BLANK_CASES = CDO_BLANK_SPECS.flatMap((spec) =>
+    spec.fields.map(
+      ([field, wireKey]) =>
+        [`${spec.tool}.${field}`, spec.def, spec.method, spec.base, field, wireKey] as const,
+    ),
+  );
+
+  it.each(CDO_BLANK_CASES)(
+    '%s accepts "" as unset via runToolContract, rejects under raw schema and blankAsUnset=false, and rejects "   "',
+    async (_label, def, method, base, field, wireKey) => {
+      // Raw schema still rejects "" (no per-field blankAsUnset wrapper in src/).
+      expect(def.input.safeParse({ ...base, [field]: '' }).success).toBe(false);
+
+      // Disabling blankAsUnset reproduces the pre-0.13.29 -32602 failure.
+      const disabled = await contractFailure(
+        def,
+        { ...base, [field]: '' },
+        { input: { blankAsUnset: false } },
+      );
+      expect(disabled.code).toBe(JsonRpcErrorCode.InvalidParams);
+
+      // Default runToolContract repairs "" to unset.
+      const spy = vi.fn().mockResolvedValue({
+        results: [],
+        metadata: { resultset: { count: 0, limit: 25, offset: 0 } },
+      });
+      vi.mocked(getCdoService).mockReturnValue({
+        [method]: spy,
+      } as unknown as ReturnType<typeof getCdoService>);
+
+      const ok = await runRaw(def, { ...base, [field]: '' });
+      expect(ok.isError, allText(ok.content)).not.toBe(true);
+      expect(spy).toHaveBeenCalledTimes(1);
+      const sent = spy.mock.calls[0]?.[0] as Record<string, unknown>;
+      if (wireKey) expect(sent[wireKey]).toBeUndefined();
+      // For list_datasets startDate/endDate, unset keeps default page limit 25 (not 1000 catalog walk).
+      if (def === noaaClimateListDatasets && (field === 'startDate' || field === 'endDate')) {
+        expect(sent.limit).toBe(25);
+      }
+      // For find_locations.nameContains, unset avoids name_filter_requires_category and omits appliedNameFilter.
+      if (field === 'nameContains') {
+        expect(ok.structuredContent).not.toHaveProperty('appliedNameFilter');
+      }
+      expect(allText(ok.content)).toContain('No records on this page.');
+
+      // Whitespace-only "   " is still rejected before calling the service.
+      spy.mockClear();
+      const ws = await contractFailure(def, { ...base, [field]: '   ' });
+      expect(ws.code).toBe(JsonRpcErrorCode.InvalidParams);
+      expect(spy).not.toHaveBeenCalled();
+    },
+  );
+
+  it('noaa_climate_get_daily_summaries.units accepts "" as native (unset) and rejects "   "', async () => {
+    expect(noaaClimateGetDailySummaries.input.safeParse({ ...DAILY_BASE, units: '' }).success).toBe(
+      false,
+    );
+    const disabled = await contractFailure(
+      noaaClimateGetDailySummaries,
+      { ...DAILY_BASE, units: '' },
+      { input: { blankAsUnset: false } },
+    );
+    expect(disabled.code).toBe(JsonRpcErrorCode.InvalidParams);
+
+    const fetchMock = vi.fn(async (_url: string | URL | Request) => Response.json([]));
+    vi.stubGlobal('fetch', fetchMock);
+    const ok = await runRaw(noaaClimateGetDailySummaries, { ...DAILY_BASE, units: '' });
+    expect(ok.isError, allText(ok.content)).not.toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(new URL(String(fetchMock.mock.calls[0]?.[0])).searchParams.has('units')).toBe(false);
+    expect(ok.structuredContent).toMatchObject({ units: 'native' });
+    expect(allText(ok.content)).toContain('"units":"native"');
+
+    fetchMock.mockClear();
+    const ws = await contractFailure(noaaClimateGetDailySummaries, { ...DAILY_BASE, units: '   ' });
+    expect(ws.code).toBe(JsonRpcErrorCode.InvalidParams);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('noaa_climate_get_normals.datatypeId accepts "" as unset (granularity defaults) and rejects "   "', async () => {
+    expect(noaaClimateGetNormals.input.safeParse({ ...NORMALS_BASE, datatypeId: '' }).success).toBe(
+      false,
+    );
+    const disabled = await contractFailure(
+      noaaClimateGetNormals,
+      { ...NORMALS_BASE, datatypeId: '' },
+      { input: { blankAsUnset: false } },
+    );
+    expect(disabled.code).toBe(JsonRpcErrorCode.InvalidParams);
+
+    const fetchMock = vi.fn(async (_url: string | URL | Request) => Response.json([]));
+    vi.stubGlobal('fetch', fetchMock);
+    const ok = await runRaw(noaaClimateGetNormals, { ...NORMALS_BASE, datatypeId: '' });
+    expect(ok.isError, allText(ok.content)).not.toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(new URL(String(fetchMock.mock.calls[0]?.[0])).searchParams.get('dataTypes')).toBe(
+      'MLY-TAVG-NORMAL,MLY-TMAX-NORMAL,MLY-TMIN-NORMAL,MLY-PRCP-NORMAL,MLY-SNOW-NORMAL',
+    );
+    expect(allText(ok.content)).toContain('USW00024233');
+
+    fetchMock.mockClear();
+    const ws = await contractFailure(noaaClimateGetNormals, { ...NORMALS_BASE, datatypeId: '   ' });
+    expect(ws.code).toBe(JsonRpcErrorCode.InvalidParams);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each(['state', 'countyFips', 'eventType', 'startDate', 'endDate'] as const)(
+    'noaa_climate_search_storm_events.%s accepts "" as unset and rejects "   "',
+    async (field) => {
+      expect(
+        noaaClimateSearchStormEvents.input.safeParse({ year: 2024, [field]: '' }).success,
+      ).toBe(false);
+      const disabled = await contractFailure(
+        noaaClimateSearchStormEvents,
+        { year: 2024, [field]: '' },
+        { input: { blankAsUnset: false } },
+      );
+      expect(disabled.code).toBe(JsonRpcErrorCode.InvalidParams);
+
+      const ok = await runRaw(noaaClimateSearchStormEvents, { year: 2024, [field]: '' });
+      expect(ok.isError, allText(ok.content)).not.toBe(true);
+      const searchSpy = vi.mocked(getStormEventsService().search);
+      expect(searchSpy).toHaveBeenCalledWith(
+        { year: 2024, limit: 10, offset: 0 },
+        expect.anything(),
+      );
+      expect(allText(ok.content)).toContain('**Year:** 2024');
+
+      searchSpy.mockClear();
+      const ws = await contractFailure(noaaClimateSearchStormEvents, {
+        year: 2024,
+        [field]: '   ',
+      });
+      expect(ws.code).toBe(JsonRpcErrorCode.InvalidParams);
+      expect(searchSpy).not.toHaveBeenCalled();
+    },
+  );
+
+  it('preserves noaa_climate_search_storm_events.episodeId pre-existing ^\\s*(?:\\d+\\s*)?$ exception for "" and "   "', async () => {
+    expect(z.toJSONSchema(noaaClimateSearchStormEvents.input).properties?.episodeId).toMatchObject({
+      pattern: '^\\s*(?:\\d+\\s*)?$',
+    });
+    for (const episodeId of ['', '   ']) {
+      expect(noaaClimateSearchStormEvents.input.safeParse({ year: 2024, episodeId }).success).toBe(
+        true,
+      );
+      const ok = await runRaw(noaaClimateSearchStormEvents, { year: 2024, episodeId });
+      expect(ok.isError, allText(ok.content)).not.toBe(true);
+      expect(vi.mocked(getStormEventsService().search)).toHaveBeenCalledWith(
+        { year: 2024, limit: 10, offset: 0 },
+        expect.anything(),
+      );
+    }
+  });
+
+  it.each(['disasterType', 'state'] as const)(
+    'noaa_climate_get_billion_dollar_disasters.%s accepts "" as unset and rejects "   "',
+    async (field) => {
+      expect(noaaClimateGetBillionDollarDisasters.input.safeParse({ [field]: '' }).success).toBe(
+        false,
+      );
+      const disabled = await contractFailure(
+        noaaClimateGetBillionDollarDisasters,
+        { [field]: '' },
+        { input: { blankAsUnset: false } },
+      );
+      expect(disabled.code).toBe(JsonRpcErrorCode.InvalidParams);
+
+      const ok = await runRaw(noaaClimateGetBillionDollarDisasters, { [field]: '' });
+      expect(ok.isError, allText(ok.content)).not.toBe(true);
+      const searchEventsSpy = vi.mocked(getBillionDollarDisastersService().searchEvents);
+      expect(searchEventsSpy).toHaveBeenCalledWith({ limit: 50, offset: 0 }, expect.anything());
+      expect(ok.structuredContent).toMatchObject({ scope: 'US' });
+      expect(allText(ok.content)).toContain('**Scope:** US');
+
+      searchEventsSpy.mockClear();
+      const ws = await contractFailure(noaaClimateGetBillionDollarDisasters, { [field]: '   ' });
+      expect(ws.code).toBe(JsonRpcErrorCode.InvalidParams);
+      expect(searchEventsSpy).not.toHaveBeenCalled();
+    },
+  );
+
+  it('also accepts "" as unset/default on optional numeric and boolean fields and rejects "   "', async () => {
+    const fetchMock = vi.fn(async (_url: string | URL | Request) => Response.json([]));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const normalsOk = await runRaw(noaaClimateGetNormals, {
+      ...NORMALS_BASE,
+      month: '',
+      limit: '',
+      offset: '',
+    });
+    expect(normalsOk.isError, allText(normalsOk.content)).not.toBe(true);
+    expect(
+      (await contractFailure(noaaClimateGetNormals, { ...NORMALS_BASE, month: '   ' })).code,
+    ).toBe(JsonRpcErrorCode.InvalidParams);
+
+    const stormOk = await runRaw(noaaClimateSearchStormEvents, {
+      year: 2024,
+      month: '',
+      minTorFScale: '',
+      minDamageInUsd: '',
+      limit: '',
+      offset: '',
+    });
+    expect(stormOk.isError, allText(stormOk.content)).not.toBe(true);
+    expect(vi.mocked(getStormEventsService().search)).toHaveBeenCalledWith(
+      { year: 2024, limit: 10, offset: 0 },
+      expect.anything(),
+    );
+
+    const disastersOk = await runRaw(noaaClimateGetBillionDollarDisasters, {
+      startYear: '',
+      endYear: '',
+      minCostInUsd: '',
+      summary: '',
+      limit: '',
+      offset: '',
+    });
+    expect(disastersOk.isError, allText(disastersOk.content)).not.toBe(true);
+    expect(disastersOk.structuredContent).toMatchObject({ mode: 'events', scope: 'US' });
+
+    const fetchOk = await runRaw(noaaClimateFetchData, {
+      ...FETCH_BASE,
+      includemetadata: '',
+      limit: '',
+      offset: '',
+    });
+    expect(fetchOk.isError, allText(fetchOk.content)).not.toBe(true);
+    expect(fetchOk.structuredContent).toMatchObject({
+      metadata: { resultset: { limit: 25, offset: 0 } },
+    });
+  });
+
+  const REQUIRED_BLANK_CASES = [
+    ['get_station.stationId', noaaClimateGetStation, { stationId: '' }],
+    ['fetch_data.datasetId', noaaClimateFetchData, { ...FETCH_BASE, datasetId: '' }],
+    ['fetch_data.startDate', noaaClimateFetchData, { ...FETCH_BASE, startDate: '' }],
+    ['fetch_data.endDate', noaaClimateFetchData, { ...FETCH_BASE, endDate: '' }],
+    [
+      'get_daily_summaries.stationId',
+      noaaClimateGetDailySummaries,
+      { ...DAILY_BASE, stationId: '' },
+    ],
+    [
+      'get_daily_summaries.startDate',
+      noaaClimateGetDailySummaries,
+      { ...DAILY_BASE, startDate: '' },
+    ],
+    ['get_daily_summaries.endDate', noaaClimateGetDailySummaries, { ...DAILY_BASE, endDate: '' }],
+    [
+      'get_daily_summaries.datatypeId',
+      noaaClimateGetDailySummaries,
+      { ...DAILY_BASE, datatypeId: '' },
+    ],
+    ['get_normals.stationId', noaaClimateGetNormals, { ...NORMALS_BASE, stationId: '' }],
+    ['get_normals.granularity', noaaClimateGetNormals, { ...NORMALS_BASE, granularity: '' }],
+    ['search_storm_events.year', noaaClimateSearchStormEvents, { year: '' }],
+    ['dataframe_describe.canvas_id', noaaClimateDataframeDescribe, { canvas_id: '' }],
+    ['dataframe_query.canvas_id', noaaClimateDataframeQuery, { canvas_id: '', sql: 'SELECT 1' }],
+    ['dataframe_query.sql', noaaClimateDataframeQuery, { canvas_id: VALID_CANVAS_ID, sql: '' }],
+  ] as const;
+
+  it.each(REQUIRED_BLANK_CASES)(
+    'required field %s still rejects "" through runToolContract',
+    async (_label, def, args) => {
+      const fetchMock = vi.fn();
+      vi.stubGlobal('fetch', fetchMock);
+      const failure = await contractFailure(def, args);
+      expect(failure.code).toBe(JsonRpcErrorCode.InvalidParams);
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it('noaa_climate_dataframe_drop (readOnlyHint=false, NOAA_ENABLE_DATAFRAME_DROP=true) still rejects canvas_id=""', async () => {
+    vi.resetModules();
+    vi.stubEnv('NOAA_ENABLE_DATAFRAME_DROP', 'true');
+    const { noaaClimateDataframeDrop: enabledDrop } = await import(
+      '@/mcp-server/tools/definitions/noaa-climate-dataframe-drop.tool.js'
+    );
+    expect(enabledDrop.annotations?.readOnlyHint).toBe(false);
+    expect(enabledDrop.annotations?.destructiveHint).toBe(true);
+    expect('__mcpDisabled' in enabledDrop).toBe(false);
+
+    const failure = await contractFailure(enabledDrop, { canvas_id: '' });
+    expect(failure.code).toBe(JsonRpcErrorCode.InvalidParams);
+    expect(failure.text).toContain('canvas_id');
+  });
+
+  const ARRAY_MEMBER_CASES = [
+    ['list_datasets.datatypeId', noaaClimateListDatasets, {}, 'datatypeId', 'TMAX'],
+    ['find_stations.datatypeId', noaaClimateFindStations, {}, 'datatypeId', 'TMAX'],
+    ['fetch_data.stationId', noaaClimateFetchData, FETCH_BASE, 'stationId', 'GHCND:USW00024233'],
+    ['fetch_data.locationId', noaaClimateFetchData, FETCH_BASE, 'locationId', 'FIPS:37'],
+    ['fetch_data.datatypeId', noaaClimateFetchData, FETCH_BASE, 'datatypeId', 'TMAX'],
+    [
+      'get_normals.datatypeId',
+      noaaClimateGetNormals,
+      NORMALS_BASE,
+      'datatypeId',
+      'MLY-TAVG-NORMAL',
+    ],
+    [
+      'get_daily_summaries.datatypeId',
+      noaaClimateGetDailySummaries,
+      DAILY_BASE,
+      'datatypeId',
+      'TMAX',
+    ],
+  ] as const;
+
+  it.each(ARRAY_MEMBER_CASES)(
+    'array field %s rejects [""], ["   "], [valid, ""], and [] through runToolContract',
+    async (_label, def, base, field, validItem) => {
+      const fetchMock = vi.fn();
+      vi.stubGlobal('fetch', fetchMock);
+      for (const badArray of [[''], ['   '], [validItem, ''], []]) {
+        const failure = await contractFailure(def, { ...base, [field]: badArray });
+        expect(failure.code).toBe(JsonRpcErrorCode.InvalidParams);
+      }
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    [
+      'list_datasets.startDate',
+      noaaClimateListDatasets,
+      { startDate: '2024-02-30' },
+      'Date is not a real calendar date.',
+    ],
+    [
+      'find_stations.extent',
+      noaaClimateFindStations,
+      { extent: '1,2,3' },
+      'Extent must be minLat,minLon,maxLat,maxLon',
+    ],
+    [
+      'fetch_data.stationId',
+      noaaClimateFetchData,
+      { ...FETCH_BASE, stationId: ['KATX'] },
+      'GHCND:USW00024233',
+    ],
+    ['list_datasets.sortField', noaaClimateListDatasets, { sortField: 'bogus' }, 'expected one of'],
+    [
+      'fetch_data.units',
+      noaaClimateFetchData,
+      { ...FETCH_BASE, units: 'kelvin' },
+      'expected one of',
+    ],
+    [
+      'get_daily_summaries.units',
+      noaaClimateGetDailySummaries,
+      { ...DAILY_BASE, units: 'native' },
+      'expected one of',
+    ],
+    [
+      'search_storm_events.countyFips',
+      noaaClimateSearchStormEvents,
+      { year: 2024, countyFips: '1001' },
+      'five digits',
+    ],
+    [
+      'search_storm_events.episodeId',
+      noaaClimateSearchStormEvents,
+      { year: 2024, episodeId: 'abc' },
+      'Episode ID must contain only digits',
+    ],
+    [
+      'get_billion_dollar_disasters.state',
+      noaaClimateGetBillionDollarDisasters,
+      { state: 'California' },
+      'two-letter US postal code',
+    ],
+    [
+      'get_billion_dollar_disasters.disasterType',
+      noaaClimateGetBillionDollarDisasters,
+      { disasterType: 'Earthquake' },
+      'expected one of',
+    ],
+  ] as const)(
+    'nonblank invalid %s preserves its field-level validation message on both surfaces',
+    async (_label, def, args, expectedMessage) => {
+      const failure = await contractFailure(def, args);
+      expect(failure.code).toBe(JsonRpcErrorCode.InvalidParams);
+      expect(failure.message).toContain(expectedMessage);
+      expect(failure.text).toContain(expectedMessage);
+    },
+  );
+
+  it('keeps tools/list input schemas free of empty-string wrapper unions across optional fields', () => {
+    const findLocProps = z.toJSONSchema(noaaClimateFindLocations.input, { io: 'input' })
+      .properties as Record<string, Record<string, unknown>>;
+    expect(findLocProps.locationCategoryId).toMatchObject({ type: 'string', minLength: 1 });
+    expect(findLocProps.nameContains).toMatchObject({ type: 'string', minLength: 1 });
+
+    const dailyProps = z.toJSONSchema(noaaClimateGetDailySummaries.input, { io: 'input' })
+      .properties as Record<string, Record<string, unknown>>;
+    expect(dailyProps.units).toMatchObject({ type: 'string', enum: ['metric', 'standard'] });
+
+    const disastersProps = z.toJSONSchema(noaaClimateGetBillionDollarDisasters.input, {
+      io: 'input',
+    }).properties as Record<string, Record<string, unknown>>;
+    expect(disastersProps.state).toMatchObject({
+      type: 'string',
+      pattern: '^\\s*[A-Za-z]{2}\\s*$',
+    });
+
+    const stormProps = z.toJSONSchema(noaaClimateSearchStormEvents.input, { io: 'input' })
+      .properties as Record<string, Record<string, unknown>>;
+    expect(stormProps.countyFips).toMatchObject({
+      type: 'string',
+      pattern: '^\\s*(?:FIPS:)?\\d{5}\\s*$',
+    });
+    expect(stormProps.state).toMatchObject({ type: 'string', minLength: 1 });
+
+    const fetchProps = z.toJSONSchema(noaaClimateFetchData.input, { io: 'input' })
+      .properties as Record<string, Record<string, unknown>>;
+    expect(fetchProps.stationId).toMatchObject({ type: 'array', minItems: 1 });
+    expect(fetchProps.units).toMatchObject({ type: 'string', enum: ['standard', 'metric'] });
   });
 });
