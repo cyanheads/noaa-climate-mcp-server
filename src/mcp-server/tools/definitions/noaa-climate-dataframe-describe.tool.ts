@@ -1,5 +1,5 @@
 /**
- * @fileoverview Inspect staged daily table metadata.
+ * @fileoverview Inspect staged NOAA table metadata.
  * @module mcp-server/tools/definitions/noaa-climate-dataframe-describe.tool
  */
 import { tool, z } from '@cyanheads/mcp-ts-core';
@@ -9,9 +9,9 @@ import { canvasId, disabled, formatDataframe, missing } from './shared/dataframe
 
 /** List table and column names before querying. */
 export const noaaClimateDataframeDescribe = tool('noaa_climate_dataframe_describe', {
-  title: 'Describe NOAA Daily Data',
+  title: 'Describe NOAA Staged Data',
   description:
-    'List the tables, rows and column types staged by noaa_climate_get_daily_summaries before writing SQL for noaa_climate_dataframe_query.',
+    'List the tables, rows and column types staged by noaa_climate_get_daily_summaries or noaa_climate_get_hourly_observations before writing SQL for noaa_climate_dataframe_query.',
   annotations: { readOnlyHint: true, openWorldHint: false },
   input: z.object({ canvas_id: canvasId }),
   output: z.object({
@@ -20,7 +20,7 @@ export const noaaClimateDataframeDescribe = tool('noaa_climate_dataframe_describ
         z
           .object({
             name: z.string().describe('SQL table name.'),
-            rowCount: z.number().describe('Dates staged.'),
+            rowCount: z.number().describe('Rows staged.'),
             columns: z
               .array(
                 z

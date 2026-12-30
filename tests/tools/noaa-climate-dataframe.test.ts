@@ -1,5 +1,6 @@
 /**
- * @fileoverview Daily summaries producer and consumers against real DuckDB.
+ * @fileoverview Daily summaries and hourly observations producers and dataframe
+ * consumers against real DuckDB.
  * @module tests/tools/noaa-climate-dataframe.test
  */
 import { createCanvasService } from '@cyanheads/mcp-ts-core/canvas';
@@ -11,7 +12,13 @@ import { noaaClimateDataframeDescribe as inspect } from '@/mcp-server/tools/defi
 import { noaaClimateDataframeDrop as drop } from '@/mcp-server/tools/definitions/noaa-climate-dataframe-drop.tool.js';
 import { noaaClimateDataframeQuery as query } from '@/mcp-server/tools/definitions/noaa-climate-dataframe-query.tool.js';
 import { noaaClimateGetDailySummaries as daily } from '@/mcp-server/tools/definitions/noaa-climate-get-daily-summaries.tool.js';
+import { noaaClimateGetHourlyObservations as hourly } from '@/mcp-server/tools/definitions/noaa-climate-get-hourly-observations.tool.js';
 import { getCanvas, setCanvas } from '@/services/canvas-accessor.js';
+import {
+  SEATAC_DST_FALLBACK_JSON,
+  SEATAC_METRIC_DECORATIONS_JSON,
+  seatacFullYearRows,
+} from '../fixtures/hourly-observations.js';
 import { allText } from '../helpers/content.js';
 import { contractFailure } from '../helpers/contract-failure.js';
 
@@ -504,4 +511,362 @@ it('rejects an invalid destructive gate', async () => {
   vi.stubEnv('NOAA_ENABLE_DATAFRAME_DROP', 'yes');
   const { dataframeDropEnabled } = await import('@/config/server-config.js');
   expect(dataframeDropEnabled).toThrow('NOAA_ENABLE_DATAFRAME_DROP');
+});
+
+it('stages hourly_observations into DuckDB at offset 0 with TIMESTAMP, DOUBLE, _RAW, text columns, and duplicate DST rows', async () => {
+  const canvas = initDuckDb();
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => new Response(SEATAC_DST_FALLBACK_JSON, { status: 200 })),
+  );
+
+  // Exact fit (4 kept rows after dropping SOD): skips canvas staging.
+  const exactRes = await runToolContract(hourly, {
+    stationId: 'USW00024233',
+    startDate: '2024-11-03',
+    endDate: '2024-11-03',
+    datatypeId: [
+      'HourlyDryBulbTemperature',
+      'HourlyPrecipitation',
+      'HourlyPresentWeatherType',
+      'REM',
+    ],
+    units: 'standard',
+    limit: 4,
+    offset: 0,
+  });
+  expect(exactRes.isError, allText(exactRes.content)).not.toBe(true);
+  expect(hourly.output.parse(exactRes.structuredContent).canvas_id).toBeUndefined();
+  expect(canvas.countForTenant(createMockContext())).toBe(0);
+
+  // Page smaller than total at offset 0: stages all 4 rows including both 01:53:00 rows.
+  const stagedRes = await runToolContract(hourly, {
+    stationId: 'USW00024233',
+    startDate: '2024-11-03',
+    endDate: '2024-11-03',
+    datatypeId: [
+      'HourlyDryBulbTemperature',
+      'HourlyPrecipitation',
+      'HourlyPresentWeatherType',
+      'REM',
+    ],
+    units: 'standard',
+    limit: 2,
+    offset: 0,
+  });
+  expect(stagedRes.isError, allText(stagedRes.content)).not.toBe(true);
+  const staged = hourly.output.parse(stagedRes.structuredContent);
+  expect(staged.results).toHaveLength(2);
+  expect(staged.table).toBe('hourly_observations');
+  const { canvas_id } = staged;
+  expect(canvas_id).toBeTruthy();
+  expect(canvas.countForTenant(createMockContext())).toBe(1);
+
+  // Follow-up offset page omits canvas_id/table and mints no new canvas.
+  const page2Res = await runToolContract(hourly, {
+    stationId: 'USW00024233',
+    startDate: '2024-11-03',
+    endDate: '2024-11-03',
+    datatypeId: [
+      'HourlyDryBulbTemperature',
+      'HourlyPrecipitation',
+      'HourlyPresentWeatherType',
+      'REM',
+    ],
+    units: 'standard',
+    limit: 2,
+    offset: 2,
+  });
+  const page2 = hourly.output.parse(page2Res.structuredContent);
+  expect(page2.canvas_id).toBeUndefined();
+  expect(page2.table).toBeUndefined();
+  expect(canvas.countForTenant(createMockContext())).toBe(1);
+
+  expect(await success(inspect, { canvas_id })).toMatchObject({
+    tables: [
+      {
+        name: 'hourly_observations',
+        rowCount: 4,
+        columns: expect.arrayContaining([
+          { name: 'stationId', type: 'VARCHAR', engineType: 'VARCHAR', nullable: true },
+          { name: 'date', type: 'TIMESTAMP', engineType: 'TIMESTAMP', nullable: true },
+          { name: 'reportType', type: 'VARCHAR', engineType: 'VARCHAR', nullable: true },
+          {
+            name: 'HourlyDryBulbTemperature',
+            type: 'DOUBLE',
+            engineType: 'DOUBLE',
+            nullable: true,
+          },
+          {
+            name: 'HourlyDryBulbTemperature_RAW',
+            type: 'VARCHAR',
+            engineType: 'VARCHAR',
+            nullable: true,
+          },
+          { name: 'HourlyPrecipitation', type: 'DOUBLE', engineType: 'DOUBLE', nullable: true },
+          {
+            name: 'HourlyPrecipitation_RAW',
+            type: 'VARCHAR',
+            engineType: 'VARCHAR',
+            nullable: true,
+          },
+          {
+            name: 'HourlyPresentWeatherType',
+            type: 'VARCHAR',
+            engineType: 'VARCHAR',
+            nullable: true,
+          },
+          { name: 'REM', type: 'VARCHAR', engineType: 'VARCHAR', nullable: true },
+        ]),
+      },
+    ],
+  });
+
+  // Duplicate 2024-11-03T01:53:00 rows, trace precipitation (`DOUBLE` NULL + `_RAW = 'T'`), and pipes query accurately.
+  expect(
+    await success(query, {
+      canvas_id,
+      sql: "SELECT count(*) AS total, sum(CASE WHEN date = TIMESTAMP '2024-11-03 01:53:00' THEN 1 ELSE 0 END) AS dst_dups, sum(CASE WHEN HourlyPrecipitation IS NULL AND HourlyPrecipitation_RAW = 'T' THEN 1 ELSE 0 END) AS traces, count(HourlyPresentWeatherType) AS wx_rows FROM hourly_observations",
+    }),
+  ).toMatchObject({
+    rowCount: 1,
+    rows: [{ total: '4', dst_dups: '2', traces: '1', wx_rows: '1' }],
+  });
+
+  // Drop and verify recovery hint names both daily and hourly producers.
+  expect(await success(drop, { canvas_id })).toEqual({ canvas_id, dropped: true });
+  for (const tool of [inspect, query]) {
+    const failure = await contractFailure(tool, {
+      canvas_id,
+      ...(tool === query && { sql: 'SELECT 1' }),
+    });
+    expect(failure.data.reason).toBe('canvas_not_found');
+    expect(failure.data.recovery?.hint).toContain('noaa_climate_get_daily_summaries');
+    expect(failure.data.recovery?.hint).toContain('noaa_climate_get_hourly_observations');
+  }
+});
+
+it('stages decorated metric cells and full-year 13,979-row Sea-Tac hourly series into DuckDB at default settings', async () => {
+  const canvas = initDuckDb();
+
+  // Decorated cells: 0.805V -> DOUBLE 0.805 + _RAW '0.805V', * -> NULL + '*', VRB -> NULL + 'VRB', T -> NULL + 'T'.
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => new Response(SEATAC_METRIC_DECORATIONS_JSON, { status: 200 })),
+  );
+  const decRes = await runToolContract(hourly, {
+    stationId: 'USW00024233',
+    startDate: '2024-12-10',
+    endDate: '2024-12-28',
+    units: 'metric',
+    limit: 2,
+  });
+  const decData = hourly.output.parse(decRes.structuredContent);
+  expect(decData.canvas_id).toBeTruthy();
+  expect(
+    await success(query, {
+      canvas_id: decData.canvas_id,
+      sql: 'SELECT HourlyVisibility, HourlyVisibility_RAW, HourlyWindDirection, HourlyWindDirection_RAW, HourlyPrecipitation, HourlyPrecipitation_RAW FROM hourly_observations ORDER BY date',
+    }),
+  ).toMatchObject({
+    rowCount: 5,
+    rows: [
+      {
+        HourlyVisibility: 3.219,
+        HourlyVisibility_RAW: '3.219',
+        HourlyWindDirection: null,
+        HourlyWindDirection_RAW: 'VRB',
+        HourlyPrecipitation: null,
+        HourlyPrecipitation_RAW: null,
+      },
+      {
+        HourlyVisibility: 2.816,
+        HourlyVisibility_RAW: '2.816V',
+        HourlyWindDirection: 30,
+        HourlyWindDirection_RAW: '030',
+        HourlyPrecipitation: null,
+        HourlyPrecipitation_RAW: null,
+      },
+      {
+        HourlyVisibility: 0.805,
+        HourlyVisibility_RAW: '0.805V',
+        HourlyWindDirection: 50,
+        HourlyWindDirection_RAW: '050',
+        HourlyPrecipitation: null,
+        HourlyPrecipitation_RAW: null,
+      },
+      {
+        HourlyVisibility: 16.093,
+        HourlyVisibility_RAW: '16.093',
+        HourlyWindDirection: 130,
+        HourlyWindDirection_RAW: '130',
+        HourlyPrecipitation: null,
+        HourlyPrecipitation_RAW: 'T',
+      },
+      {
+        HourlyVisibility: null,
+        HourlyVisibility_RAW: '*',
+        HourlyWindDirection: 170,
+        HourlyWindDirection_RAW: '170',
+        HourlyPrecipitation: null,
+        HourlyPrecipitation_RAW: null,
+      },
+    ],
+  });
+
+  // Full-year Sea-Tac 2024 (14,357 raw -> 13,979 kept) at default limit 25 and default 8 datatypes.
+  const fullYear = seatacFullYearRows();
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => Response.json(fullYear)),
+  );
+  const yearRes = await runToolContract(hourly, {
+    stationId: 'USW00024233',
+    startDate: '2024-01-01',
+    endDate: '2024-12-31',
+    units: 'standard',
+  });
+  expect(yearRes.isError, allText(yearRes.content)).not.toBe(true);
+  const yearData = hourly.output.parse(yearRes.structuredContent);
+  expect(yearData.results).toHaveLength(25);
+  expect(yearData.hasMore).toBe(true);
+  expect(yearData.nextOffset).toBe(25);
+  expect(yearData.table).toBe('hourly_observations');
+  expect(yearData.canvas_id).toBeTruthy();
+  expect(yearRes.structuredContent).toMatchObject({ totalCount: 13_979 });
+
+  expect(
+    await success(query, {
+      canvas_id: yearData.canvas_id,
+      sql: "SELECT count(*) AS n, sum(CASE WHEN HourlyVisibility_RAW = '0.50V' THEN 1 ELSE 0 END) AS var_vis, sum(CASE WHEN HourlyWindSpeed IS NULL AND HourlyWindSpeed_RAW = '*' THEN 1 ELSE 0 END) AS err_wind, sum(CASE WHEN date = TIMESTAMP '2024-11-03 01:53:00' THEN 1 ELSE 0 END) AS dst_dups FROM hourly_observations",
+    }),
+  ).toMatchObject({
+    rowCount: 1,
+    rows: [{ n: '13979', var_vis: '1', err_wind: '1', dst_dups: '2' }],
+  });
+  expect(canvas.countForTenant(createMockContext())).toBe(2);
+});
+
+it('handles hourly_observations capacity cap, spillover failure drop, and cancellation rollback cleanly', async () => {
+  const capCanvas = initDuckDb({ CANVAS_MAX_CANVASES_PER_TENANT: '1' });
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => new Response(SEATAC_DST_FALLBACK_JSON, { status: 200 })),
+  );
+
+  // Fill the 1-canvas cap first.
+  const first = hourly.output.parse(
+    (
+      await runToolContract(hourly, {
+        stationId: 'USW00024233',
+        startDate: '2024-11-03',
+        endDate: '2024-11-03',
+        limit: 1,
+      })
+    ).structuredContent,
+  );
+  expect(first.canvas_id).toBeTruthy();
+
+  // Next offset-0 call degrades with capacity-cap notice.
+  const capRes = await runToolContract(hourly, {
+    stationId: 'USW00024233',
+    startDate: '2024-11-03',
+    endDate: '2024-11-03',
+    limit: 1,
+  });
+  expect(capRes.isError, allText(capRes.content)).not.toBe(true);
+  expect(hourly.output.parse(capRes.structuredContent).canvas_id).toBeUndefined();
+  expect((capRes.structuredContent as { notice?: string }).notice).toContain('canvas cap');
+  expect(allText(capRes.content)).toContain('offset 1');
+  await capCanvas.shutdown(createMockContext());
+
+  // Fresh provider (cap 2) for spillover failure, drop failure, and cancellation rollback.
+  const canvas = initDuckDb({ CANVAS_MAX_CANVASES_PER_TENANT: '2' });
+
+  vi.spyOn(canvas.getProvider(), 'registerTable').mockRejectedValueOnce(new Error('disk full'));
+  const spillFail = await runToolContract(hourly, {
+    stationId: 'USW00024233',
+    startDate: '2024-11-03',
+    endDate: '2024-11-03',
+    limit: 1,
+  });
+  expect(spillFail.isError, allText(spillFail.content)).not.toBe(true);
+  expect(hourly.output.parse(spillFail.structuredContent).canvas_id).toBeUndefined();
+  expect(allText(spillFail.content)).toContain('Could not stage the full series for SQL');
+  expect(canvas.countForTenant(createMockContext())).toBe(0);
+
+  // Secondary canvas.drop error during spillover fallback must not throw.
+  vi.spyOn(canvas.getProvider(), 'registerTable').mockRejectedValueOnce(new Error('disk full'));
+  vi.spyOn(canvas, 'drop').mockRejectedValueOnce(new Error('drop failed'));
+  const dropFail = await runToolContract(hourly, {
+    stationId: 'USW00024233',
+    startDate: '2024-11-03',
+    endDate: '2024-11-03',
+    limit: 1,
+  });
+  expect(dropFail.isError, allText(dropFail.content)).not.toBe(true);
+  expect(hourly.output.parse(dropFail.structuredContent).canvas_id).toBeUndefined();
+  expect(allText(dropFail.content)).toContain('Could not stage the full series for SQL');
+
+  // Reset provider so leaked canvas from mocked drop failure doesn't affect rollback assertions.
+  await canvas.shutdown(createMockContext());
+  const cancelCanvas = initDuckDb({ CANVAS_MAX_CANVASES_PER_TENANT: '2' });
+
+  // Cancellation during acquire forwards ctx.signal and rolls back.
+  const acquireCtrl = new AbortController();
+  const origInit = cancelCanvas.getProvider().initCanvas.bind(cancelCanvas.getProvider());
+  vi.spyOn(cancelCanvas.getProvider(), 'initCanvas').mockImplementationOnce(async (id, ctx) => {
+    await origInit(id, ctx);
+    acquireCtrl.abort();
+  });
+  const acquireCancelled = await contractFailure(
+    hourly,
+    {
+      stationId: 'USW00024233',
+      startDate: '2024-11-03',
+      endDate: '2024-11-03',
+      limit: 1,
+    },
+    { context: { signal: acquireCtrl.signal } },
+  );
+  expect(acquireCancelled.code).toBe(JsonRpcErrorCode.RequestCancelled);
+  expect(cancelCanvas.countForTenant(createMockContext())).toBe(0);
+
+  // Cancellation during spillover drops acquired canvas and rethrows RequestCancelled.
+  const spillCtrl = new AbortController();
+  vi.spyOn(cancelCanvas.getProvider(), 'registerTable').mockImplementationOnce(async () => {
+    spillCtrl.abort();
+    throw spillCtrl.signal.reason;
+  });
+  const cancelled = await contractFailure(
+    hourly,
+    {
+      stationId: 'USW00024233',
+      startDate: '2024-11-03',
+      endDate: '2024-11-03',
+      limit: 1,
+    },
+    { context: { signal: spillCtrl.signal } },
+  );
+  expect(cancelled.code).toBe(JsonRpcErrorCode.RequestCancelled);
+  expect(cancelCanvas.countForTenant(createMockContext())).toBe(0);
+
+  // Secondary drop error during cancellation must not mask RequestCancelled.
+  const dropErrCtrl = new AbortController();
+  vi.spyOn(cancelCanvas.getProvider(), 'registerTable').mockImplementationOnce(async () => {
+    dropErrCtrl.abort();
+    throw dropErrCtrl.signal.reason;
+  });
+  vi.spyOn(cancelCanvas, 'drop').mockRejectedValueOnce(new Error('drop failed'));
+  const dropErrCancelled = await contractFailure(
+    hourly,
+    {
+      stationId: 'USW00024233',
+      startDate: '2024-11-03',
+      endDate: '2024-11-03',
+      limit: 1,
+    },
+    { context: { signal: dropErrCtrl.signal } },
+  );
+  expect(dropErrCancelled.code).toBe(JsonRpcErrorCode.RequestCancelled);
 });

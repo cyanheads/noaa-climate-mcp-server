@@ -1,5 +1,5 @@
 /**
- * @fileoverview Read-only SQL against a staged daily series.
+ * @fileoverview Read-only SQL against a staged NOAA observation series.
  * @module mcp-server/tools/definitions/noaa-climate-dataframe-query.tool
  */
 import { tool, z } from '@cyanheads/mcp-ts-core';
@@ -9,16 +9,18 @@ import { canvasId, disabled, formatDataframe, missing } from './shared/dataframe
 
 /** Run one read-only SQL statement. */
 export const noaaClimateDataframeQuery = tool('noaa_climate_dataframe_query', {
-  title: 'Query NOAA Daily Data',
+  title: 'Query NOAA Staged Data',
   description:
-    'Run read-only DuckDB SQL on the full daily_summaries table staged by noaa_climate_get_daily_summaries. Use noaa_climate_dataframe_describe for columns. If truncated, aggregate or page with ORDER BY, LIMIT and OFFSET.',
+    'Run read-only DuckDB SQL on the full daily_summaries or hourly_observations table staged by noaa_climate_get_daily_summaries or noaa_climate_get_hourly_observations. Use noaa_climate_dataframe_describe for columns. If truncated, aggregate or page with ORDER BY, LIMIT and OFFSET.',
   annotations: { readOnlyHint: true, openWorldHint: false },
   input: z.object({
     canvas_id: canvasId,
     sql: z
       .string()
       .min(1)
-      .describe('Read-only SELECT, for example SELECT count(*) FROM daily_summaries.'),
+      .describe(
+        'Read-only SELECT, for example SELECT count(*) FROM daily_summaries or SELECT count(*) FROM hourly_observations.',
+      ),
   }),
   output: z.object({
     columns: z.array(z.string().describe('Column name.')).describe('SQL projection order.'),

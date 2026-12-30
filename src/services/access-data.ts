@@ -66,9 +66,12 @@ function explainAccessFailure(error: unknown, operation: string): unknown {
  *
  * A body that is not JSON at all — a gateway or maintenance page — is retried.
  * JSON in the wrong shape is the service's own answer and would come back the
- * same, so it fails on the first attempt.
+ * same, so it fails on the first attempt. When `allowEmptyBody` is opted in
+ * (LCDv2 hourly observations), an empty or whitespace-only HTTP 200 body means
+ * no matching rows and returns `[]`.
  */
-function parseRows(text: string): Record<string, string>[] {
+function parseRows(text: string, allowEmptyBody = false): Record<string, string>[] {
+  if (allowEmptyBody && text.trim().length === 0) return [];
   const fault = isHtmlPage(text)
     ? 'an HTML page instead of JSON'
     : 'a response that is not a JSON array of rows';
@@ -91,8 +94,21 @@ function parseRows(text: string): Record<string, string>[] {
   return rows.data;
 }
 
+export type AccessDataProduct = 'normals' | 'daily-summaries' | 'hourly-observations';
+
+export interface FetchAccessRowsOptions {
+  /** Treat a 0-byte or whitespace-only HTTP 200 body as `[]` (opt-in for LCDv2 only). */
+  allowEmptyBody?: boolean;
+}
+
 /** Fetch flat string rows under a single retry deadline, including body reads. */
-export function fetchAccessRows(url: string, product: 'normals' | 'daily-summaries', ctx: Context) {
+export function fetchAccessRows(
+  url: string,
+  product: AccessDataProduct,
+  ctx: Context,
+  options?: FetchAccessRowsOptions,
+) {
+  const allowEmptyBody = options?.allowEmptyBody ?? false;
   const operation = `NCEI Access Data Service ${product} request`;
   const retryCtx = requestContextService.createRequestContext({
     operation: `${product}.get`,
@@ -114,7 +130,7 @@ export function fetchAccessRows(url: string, product: 'normals' | 'daily-summari
       } catch (error) {
         throw explainAccessFailure(error, operation);
       }
-      return parseRows(text);
+      return parseRows(text, allowEmptyBody);
     },
     {
       operation,

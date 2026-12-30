@@ -1,5 +1,5 @@
 /**
- * @fileoverview Release an isolated daily canvas.
+ * @fileoverview Release an isolated staged NOAA canvas.
  * @module mcp-server/tools/definitions/noaa-climate-dataframe-drop.tool
  */
 import { disabledTool, tool, z } from '@cyanheads/mcp-ts-core';
@@ -9,9 +9,9 @@ import { getCanvas } from '@/services/canvas-accessor.js';
 import { canvasId, disabled, formatDataframe } from './shared/dataframe.js';
 
 const drop = tool('noaa_climate_dataframe_drop', {
-  title: 'Drop NOAA Daily Data',
+  title: 'Drop NOAA Staged Data',
   description:
-    'Permanently discard the entire local canvas staged by noaa_climate_get_daily_summaries. All holders of this canvas_id lose access. NOAA observations remain unchanged.',
+    'Permanently discard the entire local canvas staged by noaa_climate_get_daily_summaries or noaa_climate_get_hourly_observations. All holders of this canvas_id lose access. NOAA observations remain unchanged.',
   annotations: { readOnlyHint: false, openWorldHint: false, destructiveHint: true },
   input: z.object({ canvas_id: canvasId }),
   output: z.object({
