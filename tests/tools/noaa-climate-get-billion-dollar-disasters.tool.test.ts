@@ -537,7 +537,7 @@ describe('declared error contract', () => {
     ]);
   });
 
-  it.each(['California', 'C1', '   ', ''])(
+  it.each(['California', 'C1', '   '])(
     'explains rejected state %j on both surfaces',
     async (state) => {
       const failure = await contractFailure(billionDollarDisasters, { state });
@@ -551,6 +551,22 @@ describe('declared error contract', () => {
       expect(failure.text).toContain('state');
     },
   );
+
+  it('treats empty state "" as unset (national scope) through the wire contract', async () => {
+    const response = await runToolContract(billionDollarDisasters, { state: '' });
+    expect(response.isError).not.toBe(true);
+    expect(getBillionDollarDisastersService().searchEvents).toHaveBeenCalledWith(
+      { limit: 50, offset: 0 },
+      expect.anything(),
+    );
+    expect(response.structuredContent).toMatchObject({
+      mode: 'events',
+      scope: 'US',
+      sourceFile: 'events-US.csv',
+    });
+    expect(response.structuredContent).not.toHaveProperty('costBasis');
+    expect(firstText(response.content)).toContain('**Scope:** US');
+  });
 
   it('rejects a three-letter code before the handler', () => {
     expect(() => parse({ state: 'CAL' })).toThrow();

@@ -527,7 +527,7 @@ describe.each(CDO_TOOLS)('$label — a throttled token', ({ method, call, contra
   beforeEach(() => {
     mockCdoRejection(
       method,
-      cdoStatusFailure(JsonRpcErrorCode.RateLimited, 429, 'any', { retryAfter: '1' }),
+      cdoStatusFailure(JsonRpcErrorCode.RateLimited, 429, 'any', { retryAfter: 1 }),
     );
   });
 

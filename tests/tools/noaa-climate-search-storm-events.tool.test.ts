@@ -393,7 +393,6 @@ describe('noaaClimateSearchStormEvents — input contract', () => {
   });
 
   it.each([
-    '',
     '   ',
     '1001',
     '530430',
@@ -414,6 +413,17 @@ describe('noaaClimateSearchStormEvents — input contract', () => {
     expect(failure.text).toContain('countyFips');
     expect(failure.text).toContain('five digits');
     expect(search).not.toHaveBeenCalled();
+  });
+
+  it('treats empty countyFips "" as unset through the wire contract', async () => {
+    const response = await runToolContract(noaaClimateSearchStormEvents, {
+      year: 2024,
+      countyFips: '',
+    });
+    expect(response.isError).not.toBe(true);
+    expect(search).toHaveBeenCalledWith({ year: 2024, limit: 10, offset: 0 }, expect.anything());
+    expect(response.structuredContent).toMatchObject({ year: 2024, totalCount: 3 });
+    expect(firstText(response.content)).toContain('Hurricane (Typhoon)');
   });
 
   it('forwards and renders the inclusive interval on both surfaces', async () => {

@@ -53,7 +53,7 @@ describe('CDO operation deadlines', () => {
     expect(failure.message).toBe('NOAA CDO returned HTTP 504 for /stations.');
     expect(failure.data).toMatchObject({
       status: 504,
-      retryAfter: '60',
+      retryAfter: 60,
       recovery: { hint: outageHint },
     });
     expect(failure.data).not.toHaveProperty('reason');
@@ -230,7 +230,7 @@ describe('CDO operation deadlines', () => {
       service.findStations({ offset: 0, limit: 1, includemetadata: true }, ctx),
     ).rejects.toMatchObject({
       code: JsonRpcErrorCode.RateLimited,
-      data: { retryAfter: '20', status: 429 },
+      data: { retryAfter: 20, status: 429 },
     });
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
