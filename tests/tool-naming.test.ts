@@ -12,8 +12,11 @@ import { noaaClimateDataframeQuery } from '@/mcp-server/tools/definitions/noaa-c
 import { noaaClimateFetchData } from '@/mcp-server/tools/definitions/noaa-climate-fetch-data.tool.js';
 import { noaaClimateFindLocations } from '@/mcp-server/tools/definitions/noaa-climate-find-locations.tool.js';
 import { noaaClimateFindStations } from '@/mcp-server/tools/definitions/noaa-climate-find-stations.tool.js';
+import { noaaClimateGetAreaClimate } from '@/mcp-server/tools/definitions/noaa-climate-get-area-climate.tool.js';
 import { noaaClimateGetBillionDollarDisasters } from '@/mcp-server/tools/definitions/noaa-climate-get-billion-dollar-disasters.tool.js';
+import { noaaClimateGetDailyRecords } from '@/mcp-server/tools/definitions/noaa-climate-get-daily-records.tool.js';
 import { noaaClimateGetDailySummaries } from '@/mcp-server/tools/definitions/noaa-climate-get-daily-summaries.tool.js';
+import { noaaClimateGetHourlyObservations } from '@/mcp-server/tools/definitions/noaa-climate-get-hourly-observations.tool.js';
 import { noaaClimateGetNormals } from '@/mcp-server/tools/definitions/noaa-climate-get-normals.tool.js';
 import { noaaClimateGetStation } from '@/mcp-server/tools/definitions/noaa-climate-get-station.tool.js';
 import { noaaClimateListDataCategories } from '@/mcp-server/tools/definitions/noaa-climate-list-data-categories.tool.js';
@@ -32,6 +35,9 @@ const tools = [
   noaaClimateGetStation,
   noaaClimateFetchData,
   noaaClimateGetDailySummaries,
+  noaaClimateGetHourlyObservations,
+  noaaClimateGetDailyRecords,
+  noaaClimateGetAreaClimate,
   noaaClimateDataframeQuery,
   noaaClimateDataframeDescribe,
   noaaClimateDataframeDrop,
@@ -45,7 +51,10 @@ describe('tool naming', () => {
     expect(tools.map((t) => t.name).sort()).toEqual(
       [
         'noaa_climate_fetch_data',
+        'noaa_climate_get_area_climate',
+        'noaa_climate_get_daily_records',
         'noaa_climate_get_daily_summaries',
+        'noaa_climate_get_hourly_observations',
         'noaa_climate_dataframe_query',
         'noaa_climate_dataframe_describe',
         'noaa_climate_dataframe_drop',
