@@ -2,9 +2,9 @@
 
 **Server:** noaa-climate-mcp-server
 **Version:** 0.10.1
-**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.27`
-**Engines:** Bun ≥1.4.4, Node ≥24.0.0
-**MCP SDK:** `@modelcontextprotocol/server` ^2.5.0
+**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.29`
+**Engines:** Bun ≥1.5.0, Node ≥24.0.0
+**MCP SDK:** `@modelcontextprotocol/server` ^2.6.0
 **Zod:** ^4.6.7
 
 > **Read the framework docs first:** `node_modules/@cyanheads/mcp-ts-core/CLAUDE.md` contains the full API reference — builders, Context, error codes, exports, patterns. This file covers server-specific conventions only.
@@ -13,7 +13,7 @@
 
 ## Domain
 
-NOAA Climate Data Online (CDO) API v2, NCEI Access Data Service (Daily Summaries and 1991–2020 U.S. Climate Normals), Storm Events Database and Billion-Dollar Weather and Climate Disasters. 15 tools (14 enabled by default), 2 data resources and 1 published agent skill.
+NOAA Climate Data Online (CDO) API v2, NCEI Access Data Service (Daily Summaries, LCDv2 Hourly Observations, and 1991–2020 U.S. Climate Normals), NCEI Climate at a Glance (area climate time series), RCC-ACIS / ThreadEx (official city daily records), Storm Events Database, and Billion-Dollar Weather and Climate Disasters. 18 tools (17 enabled by default), 2 data resources, and 1 published agent skill.
 
 - `noaa_climate_list_datasets` — list available CDO datasets with inclusive UTC day overlap after timestamp ordering
 - `noaa_climate_list_data_categories` — list measurement category groups
@@ -23,8 +23,11 @@ NOAA Climate Data Online (CDO) API v2, NCEI Access Data Service (Daily Summaries
 - `noaa_climate_find_stations` — search weather stations by location, bounding box, dataset
 - `noaa_climate_get_station` — fetch full metadata for a single station
 - `noaa_climate_fetch_data` — fetch historical observations with date range validation and unit selection
-- `noaa_climate_get_daily_summaries` — keyless multi-year daily observations at one GHCN station. Return a page of dates and, with `CANVAS_PROVIDER_TYPE=duckdb`, stage series longer than a page for SQL at `offset` 0 only; follow-up pages omit `canvas_id`/`table`, and non-abort capacity or staging failures drop any acquired canvas and degrade to a composed page notice.
-- `noaa_climate_dataframe_describe` and `noaa_climate_dataframe_query` — inspect and query a staged series by private `canvas_id` on the issuing process.
+- `noaa_climate_get_daily_summaries` — keyless multi-year daily observations at one GHCN station. Return a page of dates and, with `CANVAS_PROVIDER_TYPE=duckdb`, stage series longer than a page into `daily_summaries` at `offset` 0 only; follow-up pages omit `canvas_id`/`table`, and non-abort capacity or staging failures drop any acquired canvas and degrade to a composed page notice.
+- `noaa_climate_get_hourly_observations` — keyless sub-daily station observations from NCEI LCDv2 (`doi:10.25921/96dw-mb77`) in station local standard time year-round. Drops `SOD`/`SOM` summary rows, keeps DST duplicate timestamps, defaults to 8 core elements (17 verified total) in metric units, omits `value` for `T`/`*`/`VRB`, flags `trace`/`erroneous`/`suspect`/`variable` cells, and with `CANVAS_PROVIDER_TYPE=duckdb` stages series longer than a page into `hourly_observations` at `offset` 0 only (degrading to a paging notice on non-abort failures).
+- `noaa_climate_get_daily_records` — keyless official city daily weather extremes (`calendar_date` or `all_time`: `recordHigh`, `lowestHigh`, `recordLow`, `highestLow`, `maxPrecipitation`, `maxSnowfall`) from RCC-ACIS `StnData` in native `°F` and `in`. Resolves `(city, state)` against 428 bundled ThreadEx v21.2 threads (failing as `ambiguous_city` on multi-station cities) or accepts a direct ThreadEx or GHCN-Daily `stationId`. Excludes `"A"`-suffixed multi-day totals, marks 100-date `tiesTruncated`, and discloses all-time trace/zero equivalence.
+- `noaa_climate_get_area_climate` — keyless homogenized area-averaged time series, dual competition ranks, ties, extremes, and OLS decadal trends from NCEI Climate at a Glance (`doi:10.7289/V5M32STR` U.S. scopes; Global Time Series for `globe`). Supports `FIPS:US` (Contiguous U.S., 48+DC), `CLIM:101`–`CLIM:109`, states, divisions (CDO FIPS state codes translated internally to nClimDiv), counties (DC `FIPS:11`/`FIPS:11001` routed to `MD-511`), and `globe` (`tavg` °C departures, `pcp` mm). Rejects territories, AK/HI `hdd`/`cdd`/`pdsi`, multi-month `pdsi`, and `month=0` locally; discloses provisional monthly values.
+- `noaa_climate_dataframe_describe` and `noaa_climate_dataframe_query` — inspect and query a staged `daily_summaries` or `hourly_observations` series by private `canvas_id` on the issuing process.
 - `noaa_climate_dataframe_drop` — delete that canvas only when `NOAA_ENABLE_DATAFRAME_DROP=true`.
 - `noaa_climate_get_normals` — read one station's 1991–2020 U.S. Climate Normals (monthly, daily, hourly, annual/seasonal) in NCEI's native units, with completeness flags; CDO's `NORMAL_*` datasets are the superseded 1981–2010 normals. Query the first 50 distinct normalized IDs and disclose `omittedDatatypeIds`. `NOAA_CLAMP_LIMITS=false` rejects arrays longer than 50.
 - `noaa_climate_search_storm_events` — search NCEI Storm Events for one year (severe-weather events, damage, casualties, narratives; county rows carry `cdoLocationId`, and `countyFips` selects one county)
@@ -32,14 +35,16 @@ NOAA Climate Data Online (CDO) API v2, NCEI Access Data Service (Daily Summaries
 - `noaa://datasets` resource — all CDO datasets as injectable context
 - `noaa://stations/{stationId}` resource — station metadata by ID
 
-CDO station inputs share `stationIdFilter` / `stationIdArrayFilter` and `normalizeStationId` in `shared/validation.ts`: trim, uppercase the namespace and all-lowercase IDs, preserve mixed-case IDs, and prefix bare 11-character GHCN aliases; generic IDs remain opaque. `noaa_climate_get_normals` and `noaa_climate_get_daily_summaries` share a narrower rule: `ghcnStationIdFilter` / `normalizeGhcnStationId` accept only a GHCN-Daily ID and send the bare form, uppercasing only an ID written all in lowercase because NCEI matches case-sensitively. Successful tools compose normalization notices; the station resource keeps its existing result shape. `/data` alone checks the actual encoded query against 4000 characters before retry/fetch. Fetch-data keeps raw CDO types distinct from its output: documented PRECIP_HLY/HPCP and PRECIP_15/QPCP missing sentinels omit `value` and set `missing: true`; GHCND and supported GSOM/GSOY elements gain dataset-specific `flags`. Missing/QC counts are page-local, and raw-unit guidance is datatype-qualified. All notices compose with clamp and paging guidance.
+CDO station inputs share `stationIdFilter` / `stationIdArrayFilter` and `normalizeStationId` in `shared/validation.ts`: trim, uppercase the namespace and all-lowercase IDs, preserve mixed-case IDs, and prefix bare 11-character GHCN aliases; generic IDs remain opaque. `noaa_climate_get_normals`, `noaa_climate_get_daily_summaries`, and `noaa_climate_get_hourly_observations` share a narrower rule: `ghcnStationIdFilter` / `normalizeGhcnStationId` accept only an 11-character GHCN-Daily ID and send the bare form, uppercasing only an ID written all in lowercase because NCEI matches case-sensitively. `noaa_climate_get_daily_records` accepts ThreadEx IDs or GHCN-Daily IDs through `parseAcisStationId`. Successful tools compose normalization notices; the station resource keeps its existing result shape. On read-only tools, optional string, enum, and array fields passed as `""` by form clients are treated as unset by `@cyanheads/mcp-ts-core` without empty-string union wrappers in `tools/list`; `noaa_climate_fetch_data`, `noaa_climate_get_normals`, `noaa_climate_get_daily_summaries`, and `noaa_climate_get_hourly_observations` also accept NCEI/result parameter names via `inputAliases` (`station`, `dataTypes`, `datatype`, plus `stations`, `locations`, and `dataset` on `noaa_climate_fetch_data`). `/data` alone checks the actual encoded query against 4000 characters before retry/fetch. Fetch-data keeps raw CDO types distinct from its output: documented PRECIP_HLY/HPCP and PRECIP_15/QPCP missing sentinels omit `value` and set `missing: true`; GHCND and supported GSOM/GSOY elements gain dataset-specific `flags`. Missing/QC counts are page-local, and raw-unit guidance is datatype-qualified. All notices compose with clamp and paging guidance.
 
 **Services:**
 
 - `src/services/cdo/cdo-service.ts` — HTTP client with a 45-second CDO request budget covering retries and follow-up pages, `NOAA_CDO_TOKEN` header auth.
 - `src/services/storm-events/storm-events-service.ts` — NCEI bulk CSV. No token, no JSON envelope, no `resolveCollectionTotal()`. Resolves each year's `_c<publishDate>`-suffixed filename from the live directory index (it is not constructible), decompresses explicitly (the files carry no `Content-Encoding`), and streams a year through the shared CSV reader so the decompressed ~70 MB is never held. Caches the listing and two years of compressed bytes for six hours. Damage parsing lives in `damage.ts` — an empty cell is "not reported", never `0`. `countyCodes()` pads `STATE_FIPS`/`CZ_FIPS` and composes `cdoLocationId` only for `C` rows with a state code in 01–56 other than Alaska's 02; the projection and the `countyFips` filter both read it.
-- `src/services/access-data.ts` — shared NCEI request deadline, retries and row validation. `src/services/daily-summaries.ts` validates station dates and measurements. `src/services/canvas-accessor.ts` exposes the optional DataCanvas provider.
+- `src/services/access-data.ts` — shared NCEI Access Data Service request deadline, retries, and row validation (with opt-in `allowEmptyBody` for LCDv2). `src/services/daily-summaries.ts` validates daily station dates and measurements. `src/services/hourly-observations.ts` reads LCDv2 sub-daily rows (explicit `units` always sent, `SOD`/`SOM` dropped, DST duplicates kept, `parseHourlyCell` flags `T`/`*`/`VRB`/`V`/`s`, verified `unitLabels`). `src/services/canvas-accessor.ts` exposes the optional DataCanvas provider.
 - `src/services/normals/normals-service.ts` — NCEI Access Data Service (`/access/services/data/v1`) for 1991–2020 normals. No token. One dataset per granularity, every datatype named explicitly (the service's own monthly default omits `MLY-TAVG-NORMAL`), `units` never sent, rows of left-padded strings parsed into one record per datatype, a bounded timeout and a total deadline around `withRetry`. A datatype outside the verified `UNITS` table gets no `unit`.
+- `src/services/area-climate/area-climate-service.ts` — keyless NCEI Climate at a Glance client with a 6-hour single-flight `BoundedCache` (500 entries, 8 MiB) and caller-cancellation isolation. `locations.ts` holds the 50-state+DC FIPS-to-nClimDiv translation table, DC `MD-511` routing, base-period selection, and upfront parameter validation; `stats.ts` filters missing entries strictly on `null`/non-finite and computes OLS decadal trends, dual competition ranks, ties, and records.
+- `src/services/acis/acis-service.ts` — keyless RCC-ACIS `StnData` POST client under a 45-second retry deadline. `threadex-catalog.ts` bundles all 428 ThreadEx v21.2 city threads; `matcher.ts` performs deterministic whole-token city/state matching (`st`/`ste`/`ft`/`mt` expansion, `ambiguous_city` on multi-station cities); `records.ts` normalizes IDs, clamps Feb 29 calendar bounds to leap years while dropping non-leap Feb 28 rows, excludes `"A"`-suffixed multi-day totals, and parses calendar-date and `smry_only` all-time extremes.
 - `src/services/billion-dollar-disasters/billion-dollar-disasters-service.ts` — NCEI Billion-Dollar Disasters. No token, four small static CSVs (per-event and per-year, national and per-state), each opening with preamble lines ahead of the header. **Each file declares its own cost unit and they differ** — millions for per-event, billions for the national per-year, millions again for a per-state per-year — so the unit is parsed from the file's preamble and applied at one site, `toUsd()`, converting everything to whole US dollars. An unrecognized or absent unit is `malformed_export`, never a guess.
 - `src/services/csv/csv-stream-reader.ts` — the RFC 4180 reader both bulk-CSV services parse with.
 
@@ -103,7 +108,7 @@ await createApp({
 
 Do not duplicate `package.json` description or homepage metadata into `createApp()`; the framework derives canonical metadata from the package.
 
-`sessionMode: 'stateless'` declares the HTTP session posture in `src/` rather than leaving it to a deployment's `MCP_SESSION_MODE`, which still wins whenever it carries a meaningful value. Stateless is correct here: no tool asks the caller for input mid-handler via `ctx.requestInput`, so nothing needs `require: 'stateful'`. No service allocates a watcher, socket, or ref'd timer — the three caches are `Date.now()`-stamped in-memory maps — so `createApp({ teardown })` has nothing to release and is not declared.
+`sessionMode: 'stateless'` declares the HTTP session posture in `src/` rather than leaving it to a deployment's `MCP_SESSION_MODE`, which still wins whenever it carries a meaningful value. Stateless is correct here: no tool asks the caller for input mid-handler via `ctx.requestInput`, so nothing needs `require: 'stateful'`. No service allocates a watcher, socket, or ref'd timer — the in-memory caches (two in Storm Events, one in Billion-Dollar Disasters, and Area Climate's `BoundedCache`) hold TTL-stamped entries with no background timers — so `createApp({ teardown })` has nothing to release and is not declared.
 
 ---
 
@@ -177,14 +182,17 @@ src/
     csv/                                # Shared streaming RFC 4180 reader
     access-data.ts                      # Shared keyless request and row validation
     daily-summaries.ts                  # Daily measurements and units
+    hourly-observations.ts              # LCDv2 sub-daily rows, cell flags, unit labels
     canvas-accessor.ts                  # Process-local SQL provider
     fold-label.ts                       # Location and storm label comparison
+    acis/                               # RCC-ACIS StnData client, ThreadEx catalog, matcher, records
+    area-climate/                       # NCEI Climate at a Glance client, FIPS→nClimDiv map, stats
     normals/                            # 1991–2020 normals: Access Data Service client, unit labels
     storm-events/                       # Storm Events listing, download, parsing
     billion-dollar-disasters/           # Disaster exports, unit normalization
   mcp-server/
     tools/definitions/
-      noaa-climate-*.tool.ts            # 15 definitions, 14 enabled by default
+      noaa-climate-*.tool.ts            # 18 definitions, 17 enabled by default
       shared/                           # Shared validation and upstream routing
     resources/definitions/
       noaa-datasets.resource.ts         # Dataset catalog resource
@@ -206,7 +214,7 @@ src/
 
 ## Skills
 
-`skills/noaa-climate-guide/SKILL.md` is the published caller guide for climate comparisons, coverage, observation quality, and storm-to-station investigation. `src/index.ts` serves it through the MCP Skills extension and a skill resource alongside the two data resources. Plugin, npm, Docker, and MCPB delivery preserve the root `skills/` tree.
+`skills/noaa-climate-guide/SKILL.md` is the published caller guide for climate comparisons, area averages, hourly observations, official daily records, coverage, observation quality, and storm-to-station investigation. `src/index.ts` serves it through the MCP Skills extension and a skill resource alongside the two data resources. Plugin, npm, Docker, and MCPB delivery preserve the root `skills/` tree.
 
 Skills are modular instructions in `framework-skills/` at the project root. Read them directly when a task matches — e.g., `framework-skills/add-tool/SKILL.md` when adding a tool. `bun run list-skills` prints the full registry. The directory is deliberately not `skills/`: Claude Code and Codex auto-load a plugin's root `skills/`, so a server that ships `.claude-plugin/` or `.codex-plugin/` would hand these development skills to every agent that installs it. Keep `skills/` free for skills meant for those agents.
 
@@ -219,10 +227,10 @@ Available skills:
 | `setup` | Post-init project orientation |
 | `design-mcp-server` | Design tool surface, resources, and services for a new server |
 | `add-tool` | Scaffold a new tool definition |
-| `add-skill` | Author and publish agent-facing skills from root `skills/`, served over MCP |
 | `add-app-tool` | Scaffold an MCP App tool + paired UI resource |
 | `add-resource` | Scaffold a new resource definition |
 | `add-prompt` | Scaffold a new prompt definition |
+| `add-skill` | Author a skill the server publishes in root `skills/` for the agents that use it — when one earns its place, structure, validation, delivery |
 | `add-service` | Scaffold a new service integration |
 | `add-test` | Scaffold test file for a tool, resource, or service |
 | `field-test` | Exercise tools/resources/prompts with real inputs, verify behavior, report issues |
@@ -270,7 +278,7 @@ When you complete a skill's checklist, check the boxes and add a completion time
 | `bun run audit:fix` | `bun audit fix` — upgrade vulnerable packages to the lowest safe version within existing ranges (`--dry-run` previews, `--latest` rewrites ranges). First response when `devcheck` flags a transitive advisory; then `bun update <name>`, then `bun dedupe` |
 | `bun run audit:refresh` | Delete `bun.lock` and reinstall. Last resort after `audit:fix`, `bun update <name>`, and `bun dedupe` — re-resolves every ranged dep (the framework pin included) and rewrites the lockfile as `lockfileVersion: 2` |
 | `bun run lint:mcp` | Run the MCP definition linter standalone (rule catalog: `api-linter` skill) |
-| `bun run lint:packaging` | Packaging surface checks — `package.json` `author`, `server.json`/`manifest.json` env-var parity, `.mcpbignore` coverage, plugin manifests, the published `skills/` tree (run by devcheck) |
+| `bun run lint:packaging` | Packaging surface checks — `package.json` `author`, `server.json`/`manifest.json` env-var parity, `.mcpbignore` coverage, plugin manifests, the published `skills/` tree, one `@opentelemetry/api` version for the framework and the OTel SDK (run by devcheck) |
 | `bun run list-skills` | Print the skill registry |
 | `bun run tree` | Generate directory structure doc |
 | `bun run format` | Auto-fix formatting (safe fixes only) |
@@ -346,7 +354,7 @@ import { getMyService } from '@/services/my-domain/my-service.js';
 ## Checklist
 
 - [ ] Zod schemas: all fields have `.describe()`, only JSON-Schema-serializable types (no `z.custom()`, `z.date()`, `z.bigint()`, `z.symbol()`, `z.void()`, `z.map()`, `z.set()`, `z.function()`, `z.nan()`; no `.transform()` in `output`, though one in `input` lists as its input type)
-- [ ] Optional nested objects: handler guards for empty inner values from form-based clients (`if (input.obj?.field && ...)`, not just `if (input.obj)`). When regex/length constraints matter, use `z.union([z.literal(''), z.string().regex(...).describe(...)])` — literal variants are exempt from `describe-on-fields`.
+- [ ] Optional nested objects: handler guards for empty inner values from form-based clients (`if (input.obj?.field && ...)`, not just `if (input.obj)`). Regex/length constraints: declare them plainly on a `readOnlyHint: true` tool, where the framework reads a refused `''` as unset; on a tool that writes, wrap the field in the `blankAsUnset` helper from `add-tool`.
 - [ ] JSDoc `@fileoverview` + `@module` on every file
 - [ ] `ctx.log` for logging, `ctx.state` for storage
 - [ ] Handlers throw on failure — error factories or plain `Error`, no try/catch

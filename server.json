@@ -23,7 +23,7 @@
       "environmentVariables": [
         {
           "name": "CANVAS_PROVIDER_TYPE",
-          "description": "Set duckdb to stage multi-page daily summaries for SQL on this server. Use none for paging only.",
+          "description": "Set duckdb to stage multi-page daily summaries (daily_summaries) and hourly observations (hourly_observations) for SQL on this server. Use none for paging only.",
           "format": "string",
           "isRequired": false,
           "default": "none",
@@ -31,7 +31,7 @@
         },
         {
           "name": "NOAA_ENABLE_DATAFRAME_DROP",
-          "description": "Set true to allow deletion of a staged daily series by canvas ID. Requires DuckDB.",
+          "description": "Set true to allow deletion of a staged daily_summaries or hourly_observations series by canvas ID. Requires DuckDB.",
           "format": "string",
           "isRequired": false,
           "default": "false",
@@ -47,7 +47,7 @@
         },
         {
           "name": "NOAA_CDO_TOKEN",
-          "description": "Optional NOAA CDO API token (free at https://www.ncdc.noaa.gov/cdo-web/token). Only required for CDO tools and resources; daily summaries, 1991–2020 climate normals, Storm Events, and Billion-Dollar Disasters need no token.",
+          "description": "Optional NOAA CDO API token (free at https://www.ncdc.noaa.gov/cdo-web/token). Only required for CDO tools and resources; daily summaries, hourly observations, official daily records, area climate averages, 1991–2020 climate normals, Storm Events, and Billion-Dollar Disasters need no token.",
           "format": "string",
           "isRequired": false
         },
@@ -72,7 +72,7 @@
       "environmentVariables": [
         {
           "name": "CANVAS_PROVIDER_TYPE",
-          "description": "Set duckdb to stage multi-page daily summaries for SQL on this server. Use none for paging only.",
+          "description": "Set duckdb to stage multi-page daily summaries (daily_summaries) and hourly observations (hourly_observations) for SQL on this server. Use none for paging only.",
           "format": "string",
           "isRequired": false,
           "default": "none",
@@ -80,7 +80,7 @@
         },
         {
           "name": "NOAA_ENABLE_DATAFRAME_DROP",
-          "description": "Set true to allow deletion of a staged daily series by canvas ID. Requires DuckDB.",
+          "description": "Set true to allow deletion of a staged daily_summaries or hourly_observations series by canvas ID. Requires DuckDB.",
           "format": "string",
           "isRequired": false,
           "default": "false",
@@ -102,7 +102,7 @@
         },
         {
           "name": "NOAA_CDO_TOKEN",
-          "description": "Optional NOAA CDO API token (free at https://www.ncdc.noaa.gov/cdo-web/token). Only required for CDO tools and resources; daily summaries, 1991–2020 climate normals, Storm Events, and Billion-Dollar Disasters need no token.",
+          "description": "Optional NOAA CDO API token (free at https://www.ncdc.noaa.gov/cdo-web/token). Only required for CDO tools and resources; daily summaries, hourly observations, official daily records, area climate averages, 1991–2020 climate normals, Storm Events, and Billion-Dollar Disasters need no token.",
           "format": "string",
           "isRequired": false
         },

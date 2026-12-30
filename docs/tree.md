@@ -1,6 +1,6 @@
 # noaa-climate-mcp-server - Directory Structure
 
-Generated on: 2026-12-20 02:35:49
+Generated on: 2026-12-30 07:20:23
 
 ```text
 noaa-climate-mcp-server/
@@ -142,7 +142,6 @@ noaa-climate-mcp-server/
 │   ├── lint-mcp.ts
 │   ├── lint-packaging.ts
 │   ├── list-skills.ts
-│   ├── prune-musl-packages.ts
 │   ├── release-github.ts
 │   └── tree.ts
 ├── skills/
@@ -173,8 +172,11 @@ noaa-climate-mcp-server/
 │   │           ├── noaa-climate-fetch-data.tool.ts
 │   │           ├── noaa-climate-find-locations.tool.ts
 │   │           ├── noaa-climate-find-stations.tool.ts
+│   │           ├── noaa-climate-get-area-climate.tool.ts
 │   │           ├── noaa-climate-get-billion-dollar-disasters.tool.ts
+│   │           ├── noaa-climate-get-daily-records.tool.ts
 │   │           ├── noaa-climate-get-daily-summaries.tool.ts
+│   │           ├── noaa-climate-get-hourly-observations.tool.ts
 │   │           ├── noaa-climate-get-normals.tool.ts
 │   │           ├── noaa-climate-get-station.tool.ts
 │   │           ├── noaa-climate-list-data-categories.tool.ts
@@ -184,6 +186,17 @@ noaa-climate-mcp-server/
 │   │           ├── noaa-climate-search-storm-events.tool.ts
 │   │           └── summary-observation-flags.ts
 │   ├── services/
+│   │   ├── acis/
+│   │   │   ├── acis-service.ts
+│   │   │   ├── matcher.ts
+│   │   │   ├── records.ts
+│   │   │   ├── threadex-catalog.ts
+│   │   │   └── types.ts
+│   │   ├── area-climate/
+│   │   │   ├── area-climate-service.ts
+│   │   │   ├── locations.ts
+│   │   │   ├── stats.ts
+│   │   │   └── types.ts
 │   │   ├── billion-dollar-disasters/
 │   │   │   ├── billion-dollar-disasters-service.ts
 │   │   │   └── types.ts
@@ -204,13 +217,17 @@ noaa-climate-mcp-server/
 │   │   ├── canvas-accessor.ts
 │   │   ├── daily-summaries.ts
 │   │   ├── fold-label.ts
+│   │   ├── hourly-observations.ts
 │   │   └── upstream-failure.ts
 │   └── index.ts
 ├── tests/
 │   ├── config/
 │   │   └── server-config.test.ts
 │   ├── fixtures/
+│   │   ├── acis.ts
+│   │   ├── area-climate.ts
 │   │   ├── billion-dollar-disasters.ts
+│   │   ├── hourly-observations.ts
 │   │   └── normals.ts
 │   ├── helpers/
 │   │   ├── content.ts
@@ -228,6 +245,8 @@ noaa-climate-mcp-server/
 │   ├── scripts/
 │   │   └── packaging-agent-docs.test.ts
 │   ├── services/
+│   │   ├── acis-service.test.ts
+│   │   ├── area-climate-service.test.ts
 │   │   ├── billion-dollar-disasters-service.test.ts
 │   │   ├── cdo-deadline.test.ts
 │   │   ├── cdo-error-explanation.test.ts
@@ -237,6 +256,7 @@ noaa-climate-mcp-server/
 │   │   ├── cdo-upstream-500-retry.test.ts
 │   │   ├── csv-stream-reader.test.ts
 │   │   ├── fold-label.test.ts
+│   │   ├── hourly-observations.test.ts
 │   │   ├── normals-service.test.ts
 │   │   ├── storm-events-damage.test.ts
 │   │   └── storm-events-service.test.ts
@@ -251,6 +271,7 @@ noaa-climate-mcp-server/
 │   │   ├── fetch-data-includemetadata.test.ts
 │   │   ├── fetch-data-noaa-formats.test.ts
 │   │   ├── format-empty-page.test.ts
+│   │   ├── input-aliases.test.ts
 │   │   ├── noaa-climate-dataframe.test.ts
 │   │   ├── noaa-climate-fetch-data-extended.tool.test.ts
 │   │   ├── noaa-climate-fetch-data.tool.test.ts
@@ -259,8 +280,11 @@ noaa-climate-mcp-server/
 │   │   ├── noaa-climate-find-locations.tool.test.ts
 │   │   ├── noaa-climate-find-stations-extended.tool.test.ts
 │   │   ├── noaa-climate-find-stations.tool.test.ts
+│   │   ├── noaa-climate-get-area-climate.tool.test.ts
 │   │   ├── noaa-climate-get-billion-dollar-disasters.tool.test.ts
+│   │   ├── noaa-climate-get-daily-records.tool.test.ts
 │   │   ├── noaa-climate-get-daily-summaries.tool.test.ts
+│   │   ├── noaa-climate-get-hourly-observations.tool.test.ts
 │   │   ├── noaa-climate-get-normals.tool.test.ts
 │   │   ├── noaa-climate-get-station-extended.tool.test.ts
 │   │   ├── noaa-climate-get-station.tool.test.ts
