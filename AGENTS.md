@@ -108,7 +108,7 @@ await createApp({
 
 Do not duplicate `package.json` description or homepage metadata into `createApp()`; the framework derives canonical metadata from the package.
 
-`sessionMode: 'stateless'` declares the HTTP session posture in `src/` rather than leaving it to a deployment's `MCP_SESSION_MODE`, which still wins whenever it carries a meaningful value. Stateless is correct here: no tool asks the caller for input mid-handler via `ctx.requestInput`, so nothing needs `require: 'stateful'`. No service allocates a watcher, socket, or ref'd timer — the in-memory caches (two in Storm Events, one in Billion-Dollar Disasters, and Area Climate's `BoundedCache`) hold TTL-stamped entries with no background timers — so `createApp({ teardown })` has nothing to release and is not declared.
+`sessionMode: 'stateless'` declares the HTTP session posture in `src/` rather than leaving it to a deployment's `MCP_SESSION_MODE`, which still wins whenever it carries a meaningful value. Stateless is correct here: no tool asks the caller for input mid-handler via `ctx.requestInput`, so nothing needs `require: 'stateful'`. No service allocates a watcher, socket, or ref'd timer — the Storm Events and Billion-Dollar Disasters caches check TTL on read, and Area Climate's `BoundedCache` uses the framework's shared unref'd expiry sweep — so `createApp({ teardown })` has nothing to release and is not declared.
 
 ---
 
