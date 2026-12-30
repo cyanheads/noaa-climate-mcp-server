@@ -1,6 +1,6 @@
 # noaa-climate-mcp-server - Directory Structure
 
-Generated on: 2026-12-30 07:20:23
+Generated on: 2026-12-30 08:15:41
 
 ```text
 noaa-climate-mcp-server/
@@ -26,6 +26,7 @@ noaa-climate-mcp-server/
 ├── changelog/
 │   ├── 0.1.x/
 │   ├── 0.10.x/
+│   ├── 0.11.x/
 │   ├── 0.2.x/
 │   ├── 0.3.x/
 │   ├── 0.4.x/
